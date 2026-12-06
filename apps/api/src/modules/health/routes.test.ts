@@ -71,7 +71,7 @@ describe('GET /api/v1/health/ready', () => {
   it('returns 503 naming the database when it is unreachable', async () => {
     // Nothing listens on port 1, so the connection is refused immediately.
     const unreachableDb = createDb('postgresql://nobody:secret-pw@127.0.0.1:1/missing');
-    const app = createApp({ ...ctx, db: unreachableDb });
+    const app = createApp({ ...ctx, indexQueue: ctx.queue, db: unreachableDb });
 
     const response = await request(app).get('/api/v1/health/ready');
 
@@ -90,7 +90,7 @@ describe('GET /api/v1/health/ready', () => {
 
   it('returns 503 naming Redis when it is unreachable', async () => {
     const unreachableRedis = createRedis('redis://127.0.0.1:1', ctx.logger);
-    const app = createApp({ ...ctx, redis: unreachableRedis });
+    const app = createApp({ ...ctx, indexQueue: ctx.queue, redis: unreachableRedis });
 
     const response = await request(app).get('/api/v1/health/ready');
 
@@ -105,7 +105,12 @@ describe('GET /api/v1/health/ready', () => {
   it('keeps the liveness probe working while dependencies are down', async () => {
     const unreachableDb = createDb('postgresql://nobody:pw@127.0.0.1:1/missing');
     const unreachableRedis = createRedis('redis://127.0.0.1:1', ctx.logger);
-    const app = createApp({ ...ctx, db: unreachableDb, redis: unreachableRedis });
+    const app = createApp({
+      ...ctx,
+      indexQueue: ctx.queue,
+      db: unreachableDb,
+      redis: unreachableRedis,
+    });
 
     const response = await request(app).get('/api/v1/health');
 

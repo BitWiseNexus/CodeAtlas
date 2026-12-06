@@ -28,7 +28,8 @@ export interface RepositoryAccessDependencies {
 export interface RepositoryAccessOptions {
   /**
    * Let the request through even when GitHub access to the repository was revoked. Only
-   * for viewing the repository's own record and for disconnecting it.
+   * for viewing the repository's own record, for disconnecting it, and for starting an
+   * index run, which asks GitHub again before it does anything.
    */
   allowRevoked?: boolean;
 }

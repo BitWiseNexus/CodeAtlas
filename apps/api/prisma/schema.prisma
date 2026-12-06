@@ -28,6 +28,7 @@ model User {
 
   githubCredential GithubCredential?
   repositories     Repository[]
+  activityEvents   ActivityEvent[]
 
   @@map("users")
 }
@@ -122,11 +123,138 @@ model Repository {
   createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  user         User                @relation(fields: [userId], references: [id], onDelete: Cascade)
-  installation GithubInstallation? @relation(fields: [installationId], references: [id], onDelete: SetNull)
+  user           User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  installation   GithubInstallation? @relation(fields: [installationId], references: [id], onDelete: SetNull)
+  indexRuns      IndexRun[]
+  files          File[]
+  activityEvents ActivityEvent[]
 
   @@unique([userId, githubRepoId])
   @@index([githubRepoId])
   @@index([installationId])
   @@map("repositories")
+}
+
+enum IndexRunType {
+  full
+  incremental
+
+  @@map("index_run_type")
+}
+
+enum IndexRunTrigger {
+  initial
+  manual
+  webhook
+  reconcile
+
+  @@map("index_run_trigger")
+}
+
+enum RunStatus {
+  queued
+  running
+  completed
+  failed
+  cancelled
+
+  @@map("run_status")
+}
+
+enum IndexStage {
+  fetching
+  filtering
+  parsing
+  graph
+  embedding
+  finalizing
+
+  @@map("index_stage")
+}
+
+enum ParseStatus {
+  /// Accepted for indexing; not parsed yet.
+  pending
+  parsed
+  fallback
+  skipped
+  error
+
+  @@map("parse_status")
+}
+
+/// One attempt to bring a repository's index up to date with a commit.
+///
+/// A partial unique index, written by hand in the migration because Prisma cannot express
+/// it, allows only one run per repository in status `queued` or `running`.
+model IndexRun {
+  id             String          @id @default(uuid(7)) @db.Uuid
+  repositoryId   String          @map("repository_id") @db.Uuid
+  type           IndexRunType
+  trigger        IndexRunTrigger
+  status         RunStatus       @default(queued)
+  stage          IndexStage?
+  baseCommitSha  String?         @map("base_commit_sha")
+  headCommitSha  String?         @map("head_commit_sha")
+  filesTotal     Int             @default(0) @map("files_total")
+  filesProcessed Int             @default(0) @map("files_processed")
+  filesChanged   Int             @default(0) @map("files_changed")
+  chunksTotal    Int             @default(0) @map("chunks_total")
+  chunksEmbedded Int             @default(0) @map("chunks_embedded")
+  errorCode      String?         @map("error_code")
+  errorMessage   String?         @map("error_message")
+  startedAt      DateTime?       @map("started_at") @db.Timestamptz(3)
+  finishedAt     DateTime?       @map("finished_at") @db.Timestamptz(3)
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  files      File[]
+
+  @@index([repositoryId, createdAt(sort: Desc)])
+  @@map("index_runs")
+}
+
+/// Every file in the tracked tree, including skipped ones, so the tree is complete.
+model File {
+  id               String      @id @default(uuid(7)) @db.Uuid
+  repositoryId     String      @map("repository_id") @db.Uuid
+  path             String
+  /// Detected from the file name.
+  language         String?
+  sizeBytes        Int         @map("size_bytes")
+  lineCount        Int         @map("line_count")
+  /// Git blob SHA-1 of the content: the change-detection key.
+  blobSha          String      @map("blob_sha")
+  parseStatus      ParseStatus @map("parse_status")
+  skipReason       String?     @map("skip_reason")
+  summary          String?
+  summaryInputHash String?     @map("summary_input_hash")
+  lastIndexRunId   String?     @map("last_index_run_id") @db.Uuid
+  createdAt        DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  lastIndexRun IndexRun?  @relation(fields: [lastIndexRunId], references: [id], onDelete: SetNull)
+
+  @@unique([repositoryId, path])
+  @@index([repositoryId, language])
+  @@index([lastIndexRunId])
+  @@map("files")
+}
+
+/// Append-only feed of things that happened to a repository.
+model ActivityEvent {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  repositoryId String   @map("repository_id") @db.Uuid
+  userId       String?  @map("user_id") @db.Uuid
+  type         String
+  /// Small, non-sensitive details.
+  data         Json     @default("{}")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  user       User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([repositoryId, createdAt(sort: Desc)])
+  @@map("activity_events")
 }

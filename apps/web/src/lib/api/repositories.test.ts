@@ -27,6 +27,7 @@ const REPOSITORY: Repository = {
   aiProcessingAcknowledged: false,
   htmlUrl: 'https://github.com/octocat/Hello-World',
   createdAt: '2026-12-06T10:00:00.000Z',
+  latestRun: null,
 };
 
 const INSTALLATION_ID = '0193a5c2-7b1e-7c3a-9f00-000000000001';

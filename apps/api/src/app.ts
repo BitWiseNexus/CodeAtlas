@@ -1,5 +1,6 @@
 import express, { type Express, type RequestHandler } from 'express';
 import type { Env } from './config/env.js';
+import type { IndexQueue } from './jobs/queues.js';
 import { tokenCipherFromEnv } from './lib/crypto.js';
 import type { Db } from './lib/db.js';
 import type { Logger } from './lib/logger.js';
@@ -18,6 +19,8 @@ import { createGithubModule } from './modules/github/index.js';
 import { createGithubRouter } from './modules/github/routes.js';
 import { createGithubDiscoveryService } from './modules/github/service.js';
 import { createHealthRouter } from './modules/health/routes.js';
+import { createIndexingRouter } from './modules/indexing/routes.js';
+import { createIndexingService } from './modules/indexing/service.js';
 import { createRepositoriesRouter } from './modules/repositories/routes.js';
 import { createRepositoriesService } from './modules/repositories/service.js';
 
@@ -26,6 +29,8 @@ export interface AppDependencies {
   logger: Logger;
   db: Db;
   redis: Redis;
+  /** Where index runs are handed to the worker process. */
+  indexQueue: IndexQueue;
   /** Used for every call to GitHub. Tests replace it with a fake; defaults to the global. */
   fetch?: typeof fetch;
 }
@@ -79,7 +84,8 @@ export function createApp(deps: AppDependencies): Express {
     fetch: deps.fetch ?? globalThis.fetch,
   });
   const auth = createAuthService({ env, db, redis, logger, github });
-  const repositories = createRepositoriesService({ db, logger, github });
+  const indexing = createIndexingService({ db, logger, queue: deps.indexQueue, github });
+  const repositories = createRepositoriesService({ db, logger, github, indexing });
   const discovery = createGithubDiscoveryService({
     github,
     findConnected: (userId, githubRepoIds) => repositories.findConnected(userId, githubRepoIds),
@@ -127,6 +133,10 @@ export function createApp(deps: AppDependencies): Express {
   api.use('/auth', createAuthRouter({ env, logger, redis, sessions, auth }));
   api.use('/github', createGithubRouter({ discovery }));
   api.use('/repositories', createRepositoriesRouter({ repositories, requireRepositoryAccess }));
+  api.use(
+    '/repositories',
+    createIndexingRouter({ indexing, requireRepositoryAccess, redis, logger }),
+  );
 
   app.use('/api/v1', api);
 

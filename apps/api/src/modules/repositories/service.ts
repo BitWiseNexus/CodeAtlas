@@ -1,21 +1,24 @@
 import {
   parseGithubRepositoryUrl,
   type ConnectRepositoryBody,
+  type IndexRun,
   type Repository,
   type UpdateRepositoryBody,
 } from '@codeatlas/shared';
 import { Prisma, type Repository as RepositoryRecord } from '../../generated/prisma/client.js';
+import { recordActivity } from '../../lib/activity.js';
 import type { Db } from '../../lib/db.js';
 import { conflict, notFound, validationError } from '../../lib/errors.js';
 import type { Logger } from '../../lib/logger.js';
 import type { GithubModule, GithubRepositoryInfo } from '../github/index.js';
+import type { IndexingService } from '../indexing/service.js';
 
 export type { RepositoryRecord };
 
 /** Same wording whether the repository is missing or merely not visible to this user. */
 const NOT_ACCESSIBLE = 'Repository not found, or you do not have access to it';
 
-function toResponse(record: RepositoryRecord): Repository {
+function toResponse(record: RepositoryRecord, latestRun: IndexRun | null): Repository {
   return {
     id: record.id,
     fullName: record.fullName,
@@ -33,6 +36,7 @@ function toResponse(record: RepositoryRecord): Repository {
     aiProcessingAcknowledged: record.aiProcessingAckAt !== null,
     htmlUrl: record.htmlUrl,
     createdAt: record.createdAt.toISOString(),
+    latestRun,
   };
 }
 
@@ -44,6 +48,7 @@ export interface RepositoriesServiceDependencies {
   db: Db;
   logger: Logger;
   github: Pick<GithubModule, 'api' | 'findInstallation'>;
+  indexing: Pick<IndexingService, 'startRun' | 'latestRuns'>;
 }
 
 export interface RepositoriesService {
@@ -51,7 +56,7 @@ export interface RepositoriesService {
   list(userId: string): Promise<Repository[]>;
   /**
    * Connects a repository for the user after GitHub confirms, with the user's own token,
-   * that the user can read it. Throws `NOT_FOUND` when it cannot be seen, `CONFLICT` when
+   * that the user can read it, and starts its first index run. Throws `NOT_FOUND` when it cannot be seen, `CONFLICT` when
    * the user already connected it, and `VALIDATION_ERROR` for an unusable branch or a
    * private repository named by URL.
    */
@@ -63,13 +68,14 @@ export interface RepositoriesService {
   remove(repository: RepositoryRecord): Promise<void>;
   /** Which of these GitHub repositories the user has connected: GitHub ID → CodeAtlas ID. */
   findConnected(userId: string, githubRepoIds: readonly bigint[]): Promise<Map<bigint, string>>;
-  toResponse(record: RepositoryRecord): Repository;
+  /** The repository as the API returns it, with its most recent index run. */
+  toResponse(record: RepositoryRecord): Promise<Repository>;
 }
 
 export function createRepositoriesService(
   deps: RepositoriesServiceDependencies,
 ): RepositoriesService {
-  const { db, logger, github } = deps;
+  const { db, logger, github, indexing } = deps;
 
   /** Asks GitHub for the repository the request names, as the user is allowed to see it. */
   async function resolve(
@@ -129,8 +135,13 @@ export function createRepositoriesService(
     }
   }
 
+  async function withLatestRun(record: RepositoryRecord): Promise<Repository> {
+    const runs = await indexing.latestRuns([record.id]);
+    return toResponse(record, runs.get(record.id) ?? null);
+  }
+
   return {
-    toResponse,
+    toResponse: withLatestRun,
 
     async list(userId) {
       const records = await db.repository.findMany({
@@ -138,7 +149,8 @@ export function createRepositoriesService(
         // IDs are UUIDv7, so this is newest first with a stable order.
         orderBy: { id: 'desc' },
       });
-      return records.map(toResponse);
+      const runs = await indexing.latestRuns(records.map((record) => record.id));
+      return records.map((record) => toResponse(record, runs.get(record.id) ?? null));
     },
 
     async connect(userId, body) {
@@ -160,23 +172,32 @@ export function createRepositoriesService(
       const now = new Date();
       let record: RepositoryRecord;
       try {
-        record = await db.repository.create({
-          data: {
+        record = await db.$transaction(async (tx) => {
+          const created = await tx.repository.create({
+            data: {
+              userId,
+              installationId,
+              githubRepoId: info.githubRepoId,
+              owner: info.owner,
+              name: info.name,
+              fullName: info.fullName,
+              isPrivate: info.isPrivate,
+              defaultBranch: info.defaultBranch,
+              trackedBranch,
+              description: info.description,
+              primaryLanguage: info.primaryLanguage,
+              htmlUrl: info.htmlUrl,
+              aiProcessingAckAt: body.aiProcessingAcknowledged === true ? now : null,
+              accessCheckedAt: now,
+            },
+          });
+          await recordActivity(tx, {
+            repositoryId: created.id,
             userId,
-            installationId,
-            githubRepoId: info.githubRepoId,
-            owner: info.owner,
-            name: info.name,
-            fullName: info.fullName,
-            isPrivate: info.isPrivate,
-            defaultBranch: info.defaultBranch,
-            trackedBranch,
-            description: info.description,
-            primaryLanguage: info.primaryLanguage,
-            htmlUrl: info.htmlUrl,
-            aiProcessingAckAt: body.aiProcessingAcknowledged === true ? now : null,
-            accessCheckedAt: now,
-          },
+            type: 'repository.connected',
+            data: { via: installationId === null ? 'url' : 'installation' },
+          });
+          return created;
         });
       } catch (error) {
         // Two identical requests at once: the unique index lets only one through.
@@ -190,7 +211,11 @@ export function createRepositoriesService(
         { userId, repositoryId: record.id, via: installationId === null ? 'url' : 'installation' },
         'repository connected',
       );
-      return toResponse(record);
+
+      // Indexing starts right away. If the queue cannot be reached the repository is
+      // connected all the same, and the run shows as failed with a way to retry.
+      const { run } = await indexing.startRun(record, 'initial');
+      return toResponse(record, run);
     },
 
     findOwned(userId, repositoryId) {
@@ -219,7 +244,7 @@ export function createRepositoriesService(
       }
 
       const record = await db.repository.update({ where: { id: repository.id }, data });
-      return toResponse(record);
+      return withLatestRun(record);
     },
 
     async remove(repository) {

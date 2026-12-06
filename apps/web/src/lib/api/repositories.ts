@@ -10,6 +10,23 @@ import { apiClient, parseResponse } from './client';
 /** Cache key of the signed-in user's connected repositories. */
 export const repositoriesQueryKey = ['repositories'] as const;
 
+/** Cache key of one connected repository; everything cached about it lives under this key. */
+export function repositoryQueryKey(repositoryId: string) {
+  return ['repository', repositoryId] as const;
+}
+
+/** One connected repository. Rejects with `NOT_FOUND` if it is not the user's. */
+export async function fetchRepository(
+  repositoryId: string,
+  signal?: AbortSignal,
+): Promise<Repository> {
+  const response = await apiClient.get<unknown>(
+    `/repositories/${encodeURIComponent(repositoryId)}`,
+    signal ? { signal } : {},
+  );
+  return parseResponse(repositoryResponseSchema, response).data;
+}
+
 export async function fetchRepositories(signal?: AbortSignal): Promise<Repository[]> {
   const response = await apiClient.get<unknown>('/repositories', signal ? { signal } : {});
   return parseResponse(repositoriesResponseSchema, response).data;

@@ -1,4 +1,6 @@
-import type { Repository, RepositoryStatus } from '@codeatlas/shared';
+import { isActiveRun, type Repository, type RepositoryStatus } from '@codeatlas/shared';
+import { Link } from 'react-router';
+import { progressText } from '../indexing/labels';
 
 const STATUS_LABELS: Record<RepositoryStatus, string> = {
   pending: 'Not indexed yet',
@@ -34,24 +36,19 @@ export function RepositoryCard({ repository, onDisconnect, onAcknowledge }: Repo
     repository.isPrivate &&
     !repository.aiProcessingAcknowledged &&
     repository.status !== 'access_revoked';
+  const run = repository.latestRun;
 
   return (
     <li className="rounded-lg border border-slate-800 bg-slate-900/50 p-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <h2 className="flex flex-wrap items-center gap-2 text-base font-medium">
-            {repository.htmlUrl ? (
-              <a
-                href={repository.htmlUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-slate-100 underline-offset-4 hover:underline"
-              >
-                {repository.fullName}
-              </a>
-            ) : (
-              <span>{repository.fullName}</span>
-            )}
+            <Link
+              to={`/repos/${repository.id}`}
+              className="break-all text-slate-100 underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+            >
+              {repository.fullName}
+            </Link>
             <span className={`${BADGE_CLASS} border-slate-600 font-normal text-slate-300`}>
               {repository.isPrivate ? 'Private' : 'Public'}
             </span>
@@ -65,7 +62,34 @@ export function RepositoryCard({ repository, onDisconnect, onAcknowledge }: Repo
           <p className="mt-2 text-xs text-slate-500">
             Branch <span className="font-mono text-slate-300">{repository.trackedBranch}</span>
             {repository.primaryLanguage ? ` · ${repository.primaryLanguage}` : ''}
+            {repository.status === 'ready'
+              ? ` · ${repository.fileCount.toLocaleString()} files indexed`
+              : ''}
+            {repository.htmlUrl ? (
+              <>
+                {' · '}
+                <a
+                  href={repository.htmlUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`${repository.fullName} on GitHub`}
+                  className="text-sky-400 underline-offset-4 hover:underline"
+                >
+                  GitHub
+                </a>
+              </>
+            ) : null}
           </p>
+          {run !== null && isActiveRun(run) ? (
+            <p role="status" className="mt-2 text-sm text-sky-300">
+              {progressText(run)}
+            </p>
+          ) : null}
+          {run !== null && run.status === 'failed' && repository.status === 'failed' ? (
+            <p className="mt-2 text-sm text-red-300">
+              {run.errorMessage ?? 'The run did not finish.'}
+            </p>
+          ) : null}
         </div>
 
         <button
@@ -74,7 +98,7 @@ export function RepositoryCard({ repository, onDisconnect, onAcknowledge }: Repo
             onDisconnect(repository);
           }}
           aria-label={`Disconnect ${repository.fullName}`}
-          className={BUTTON_CLASS}
+          className={`shrink-0 ${BUTTON_CLASS}`}
         >
           Disconnect
         </button>

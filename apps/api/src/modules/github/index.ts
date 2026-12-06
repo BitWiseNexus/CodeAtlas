@@ -12,6 +12,11 @@ import { saveCredentials, sealGrant, type SealedCredentials } from './credential
 import { createInstallationClientFactory } from './installationClient.js';
 import { findInstallation, recordInstallations, type InstallationRecord } from './installations.js';
 import { createOAuthClient } from './oauth.js';
+import {
+  createRepositorySourceFactory,
+  type RepositorySource,
+  type RepositorySourceTarget,
+} from './source.js';
 import { createOctokit, createUserClientFactory } from './userClient.js';
 
 export { InstallationNotFoundError } from './appAuth.js';
@@ -19,6 +24,8 @@ export { OAuthRejectedError } from './oauth.js';
 export type { GithubApi, GithubInstallationInfo, GithubRepositoryInfo } from './api.js';
 export type { SealedCredentials } from './credentials.js';
 export type { InstallationRecord } from './installations.js';
+export { SourceNotAccessibleError } from './source.js';
+export type { RepositorySource, RepositorySourceTarget } from './source.js';
 
 /** The parts of a GitHub account CodeAtlas keeps. Email is deliberately not requested. */
 export interface GithubProfile {
@@ -78,6 +85,11 @@ export interface GithubModule {
   ): Promise<Map<bigint, string>>;
   /** Looks an installation up by its CodeAtlas ID. */
   findInstallation(id: string): Promise<InstallationRecord | null>;
+  /**
+   * Read access to a repository's content for background work. Throws
+   * `SourceNotAccessibleError` when GitHub no longer allows it.
+   */
+  getRepositorySource(target: RepositorySourceTarget): Promise<RepositorySource>;
 }
 
 export interface GithubDependencies {
@@ -151,6 +163,12 @@ export function createGithubModule(deps: GithubDependencies): GithubModule {
     };
   }
 
+  const getInstallationOctokit = createInstallationClientFactory({
+    appAuth,
+    logger,
+    fetch: deps.fetch,
+  });
+
   return {
     authorizeUrl: (params) => oauth.authorizeUrl(params),
 
@@ -164,11 +182,7 @@ export function createGithubModule(deps: GithubDependencies): GithubModule {
 
     getUserOctokit,
 
-    getInstallationOctokit: createInstallationClientFactory({
-      appAuth,
-      logger,
-      fetch: deps.fetch,
-    }),
+    getInstallationOctokit,
 
     api: createGithubApi({ getUserOctokit, logger }),
 
@@ -176,5 +190,12 @@ export function createGithubModule(deps: GithubDependencies): GithubModule {
 
     recordInstallations: (installations) => recordInstallations(db, installations),
     findInstallation: (id) => findInstallation(db, id),
+
+    getRepositorySource: createRepositorySourceFactory({
+      getUserOctokit,
+      getInstallationOctokit,
+      findInstallation: (id) => findInstallation(db, id),
+      fetch: deps.fetch,
+    }),
   };
 }

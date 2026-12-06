@@ -7,6 +7,7 @@ import { createQueryClient } from './lib/queryClient';
 import { LoginPage } from './pages/LoginPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { RepositoriesPage } from './pages/RepositoriesPage';
+import { RepositoryPage } from './pages/RepositoryPage';
 
 /** Every page except the login page requires a signed-in user. */
 const routes: RouteObject[] = [
@@ -20,6 +21,7 @@ const routes: RouteObject[] = [
           // The list of repositories is the home page.
           { path: '/', element: <Navigate to="/repos" replace /> },
           { path: '/repos', element: <RepositoriesPage /> },
+          { path: '/repos/:repositoryId', element: <RepositoryPage /> },
         ],
       },
     ],

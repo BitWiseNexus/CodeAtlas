@@ -13,12 +13,18 @@ import {
   repositoriesQueryKey,
   updateRepository,
 } from '../../lib/api/repositories';
+import { isBeingIndexed, RUN_POLL_INTERVAL_MS } from '../indexing/queries';
 
-/** The signed-in user's connected repositories. */
+/**
+ * The signed-in user's connected repositories. Refreshed every two seconds while any of
+ * them is being indexed, so progress shows without reloading the page.
+ */
 export function useRepositories() {
   return useQuery({
     queryKey: repositoriesQueryKey,
     queryFn: ({ signal }) => fetchRepositories(signal),
+    refetchInterval: (query) =>
+      (query.state.data?.some(isBeingIndexed) ?? false) ? RUN_POLL_INTERVAL_MS : false,
   });
 }
 

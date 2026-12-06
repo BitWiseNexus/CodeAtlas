@@ -22,12 +22,14 @@
     "@octokit/rest": "^22.0.1",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
+    "bullmq": "^6.7.12",
     "cookie": "^2.0.2",
     "cors": "^2.8.6",
     "express": "^5.3.0",
     "helmet": "^8.3.0",
     "ioredis": "^6.1.1",
     "pino": "^10.4.0",
+    "tar-stream": "^3.3.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

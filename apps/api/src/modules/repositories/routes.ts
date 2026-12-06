@@ -49,10 +49,16 @@ export function createRepositoriesRouter(deps: RepositoriesRouterDependencies): 
   );
 
   // A repository whose GitHub access was revoked can still be looked at and disconnected.
-  router.get('/:repositoryId', requireRepositoryAccess({ allowRevoked: true }), (_req, res) => {
-    const body: RepositoryResponse = { data: repositories.toResponse(loadedRepository(res)) };
-    res.json(body);
-  });
+  router.get(
+    '/:repositoryId',
+    requireRepositoryAccess({ allowRevoked: true }),
+    async (_req, res) => {
+      const body: RepositoryResponse = {
+        data: await repositories.toResponse(loadedRepository(res)),
+      };
+      res.json(body);
+    },
+  );
 
   router.patch(
     '/:repositoryId',

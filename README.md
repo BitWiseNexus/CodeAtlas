@@ -2,7 +2,7 @@
 
 AI-powered GitHub repository intelligence. CodeAtlas connects to a GitHub repository, indexes its code into symbols, dependency relationships and embeddings, and answers questions about it with references to the actual files and lines.
 
-> **Status: early development.** You can sign in with GitHub and connect repositories, either ones the GitHub App is installed on or public ones by address. Connected repositories are listed as "Not indexed yet": reading their code, indexing, search and the AI features are not implemented yet.
+> **Status: early development.** You can sign in with GitHub, connect repositories (ones the GitHub App is installed on, or public ones by address) and have them indexed: a background worker downloads a snapshot of the tracked branch, decides which files are worth indexing and records them. Parsing the code, search and the AI features are not implemented yet.
 
 ## Stack
 
@@ -131,9 +131,40 @@ The callback URL must match exactly, including the port. It goes through the web
 - **From the GitHub App.** Lists the repositories of the accounts where the app is installed and that you can access on GitHub. This is the only way to connect a private repository. Search looks through up to 2,000 repositories of an account.
 - **Public repository address.** Accepts `https://github.com/owner/name` or `owner/name` for any public repository; the app does not need to be installed on it.
 
-Connecting stores the repository's metadata (name, visibility, default branch, description, main language) and nothing else. No code is read yet. **Disconnect** removes everything CodeAtlas stored about the repository and changes nothing on GitHub.
+Connecting stores the repository's metadata (name, visibility, default branch, description, main language) and starts its first index run. **Disconnect** removes everything CodeAtlas stored about the repository and changes nothing on GitHub.
 
 The AI features that are planned work by sending parts of a repository's code to Google's Gemini API. For a private repository CodeAtlas asks for your agreement first; you can connect without agreeing, and the AI features then stay off for that repository until you agree from its card.
+
+## Indexing
+
+Indexing runs in the worker process, which `npm run dev` starts together with the API. A run is started when a repository is connected, and again whenever you press **Re-index** on the repository's page (`/repos/<id>`, reached by clicking its name). The page shows the progress while the run is under way, the result, and the recent runs.
+
+What a run does at this stage:
+
+1. Looks up the commit the tracked branch points at and downloads GitHub's snapshot (a `tar.gz`) of exactly that commit into a temporary directory, which is removed again when the run ends, whether it succeeded or failed.
+2. Lists every file with its size and git blob hash, and decides which ones to index.
+3. Replaces the repository's file list in the database in one step and marks the repository **Ready**.
+
+Only the file list is stored: path, language (from the file name), size, line count, hash and, for files that are left out, the reason. File contents are not stored yet.
+
+Files that are left out, with the reason shown on the repository's page:
+
+| Reason                             | Examples                                                                                           |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------- |
+| In a dependency or build directory | `node_modules/`, `vendor/`, `dist/`, `build/`, `target/`, `.git/`, `.venv/`, `__pycache__/`        |
+| May contain secrets                | `.env` and `.env.*`, `*.pem`, `*.key`, `*.p12`, `id_rsa*`, `credentials*.json`, `.npmrc`, `.netrc` |
+| Lockfile                           | `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `go.sum`                         |
+| Generated file                     | `*.min.js`, `*.map`, `*.snap`, files that say "generated, do not edit" in their first lines        |
+| Binary file                        | Images, fonts, archives, compiled code; any file with a null byte near its start                   |
+| Too large                          | Files over `INDEX_MAX_FILE_BYTES` (512 KB by default)                                              |
+| Minified code                      | Files whose lines average more than 500 characters                                                 |
+| Symbolic link                      | Listed, never followed or created                                                                  |
+
+Files left out because of their path or size are only hashed as the download streams past; they are never written to disk.
+
+The snapshot is treated as untrusted input. Its entries are never written under their own names, so no path in it can reach outside the temporary directory. A snapshot that contains anything a git repository cannot (absolute paths, `..`, hard links, device files, the same path twice) is rejected, and so is a repository over the size limits below.
+
+A repository has at most one run at a time; starting another while one is queued or running returns the one under way. Before a run you start by hand, CodeAtlas asks GitHub again whether you can still read the repository. A run that fails because GitHub could not be reached is retried twice before it is reported as failed. If the worker is not running, runs stay queued and start when it comes up.
 
 Access rules:
 
@@ -193,6 +224,9 @@ All configuration comes from `.env` in the repository root and is validated when
 | `GITHUB_APP_SLUG`          | API, worker             | none (required) | URL name of your GitHub App (`github.com/apps/<slug>`) |
 | `GITHUB_APP_PRIVATE_KEY`   | API, worker             | none (required) | The app's private key (`.pem` file), base64-encoded    |
 | `TOKEN_ENCRYPTION_KEY`     | API, worker             | none (required) | 32 random bytes, base64; encrypts stored GitHub tokens |
+| `INDEX_MAX_FILE_BYTES`     | Worker                  | `524288`        | Largest file that is indexed (512 KB)                  |
+| `INDEX_MAX_FILES`          | Worker                  | `20000`         | Most files indexed per repository                      |
+| `INDEX_MAX_ARCHIVE_BYTES`  | Worker                  | `524288000`     | Largest unpacked repository snapshot (500 MB)          |
 | `POSTGRES_USER`            | Docker Compose          | `codeatlas`     | Database user                                          |
 | `POSTGRES_PASSWORD`        | Docker Compose          | none (required) | Database password                                      |
 | `POSTGRES_DB`              | Docker Compose          | `codeatlas`     | Database name                                          |
@@ -210,6 +244,7 @@ If `TOKEN_ENCRYPTION_KEY` is lost or changed, the stored GitHub tokens can no lo
 - Every endpoint except the health checks and the two sign-in endpoints requires a session; without one the answer is `401 UNAUTHENTICATED`.
 - `POST`, `PUT`, `PATCH` and `DELETE` requests must carry `X-Requested-With: codeatlas` and an `Origin` header equal to `WEB_ORIGIN`; otherwise the answer is `403 CSRF_REJECTED`.
 - A route with a repository ID in its path answers `404 NOT_FOUND` when the repository is not yours, and `403 REPOSITORY_ACCESS_REVOKED` when GitHub no longer grants access to it. Connecting a repository twice answers `409 CONFLICT`.
+- `POST /repositories/:id/index-runs` answers `202` with the run it started, or `200` with the run already under way. A repository can be indexed ten times an hour.
 - Requests are rate limited per signed-in user (per address when anonymous), and sign-in attempts separately; the `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` headers describe the current window, and an exceeded limit returns `429` with `Retry-After`.
 
 ## Stopping and resetting

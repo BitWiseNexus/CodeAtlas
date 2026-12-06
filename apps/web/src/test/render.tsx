@@ -1,12 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render } from '@testing-library/react';
 import type { ReactElement } from 'react';
-import { createMemoryRouter, RouterProvider, type RouteObject } from 'react-router';
+import { createMemoryRouter, MemoryRouter, RouterProvider, type RouteObject } from 'react-router';
 import { createQueryClient } from '../lib/queryClient';
 
 /**
- * Renders a component inside a fresh TanStack Query client. Retries are disabled so a
- * failing query reaches its error state immediately instead of after the retry delay.
+ * Renders a component inside a fresh TanStack Query client and a router, so links in it
+ * work. Retries are disabled so a failing query reaches its error state immediately
+ * instead of after the retry delay.
  */
 export function renderWithQueryClient(ui: ReactElement) {
   const queryClient = new QueryClient({
@@ -15,7 +16,11 @@ export function renderWithQueryClient(ui: ReactElement) {
 
   return {
     queryClient,
-    ...render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>),
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>{ui}</MemoryRouter>
+      </QueryClientProvider>,
+    ),
   };
 }
 

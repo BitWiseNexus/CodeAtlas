@@ -47,6 +47,22 @@ const envSchema = z.object({
   TOKEN_ENCRYPTION_KEY: z
     .string()
     .refine(isBase64Key, 'must be 32 random bytes encoded as base64 (see .env.example)'),
+  /** Files larger than this are listed but not indexed. */
+  INDEX_MAX_FILE_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .max(10 * 1024 * 1024)
+    .default(512 * 1024),
+  /** A repository with more indexable files than this fails with `REPO_TOO_LARGE`. */
+  INDEX_MAX_FILES: z.coerce.number().int().min(1).max(200_000).default(20_000),
+  /** Upper bound on the unpacked size of a repository snapshot, in bytes. */
+  INDEX_MAX_ARCHIVE_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024 * 1024)
+    .max(10 * 1024 * 1024 * 1024)
+    .default(500 * 1024 * 1024),
 });
 
 export type Env = z.infer<typeof envSchema>;

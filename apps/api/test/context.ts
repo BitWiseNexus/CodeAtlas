@@ -3,6 +3,7 @@ import { pino } from 'pino';
 import { inject } from 'vitest';
 import { createApp } from '../src/app.js';
 import { parseEnv, type Env } from '../src/config/env.js';
+import type { IndexJob, IndexQueue } from '../src/jobs/queues.js';
 import { createDb, type Db } from '../src/lib/db.js';
 import type { Logger } from '../src/lib/logger.js';
 import { createRedis, waitForRedis, type Redis } from '../src/lib/redis.js';
@@ -24,12 +25,45 @@ export const CSRF_HEADERS = {
   Origin: 'http://localhost:5173',
 } as const;
 
+/**
+ * Stands in for the indexing queue: it remembers the jobs it was given and runs nothing,
+ * so a test decides whether and when a run is carried out.
+ */
+export interface FakeIndexQueue extends IndexQueue {
+  /** Every job handed over so far, oldest first. */
+  readonly jobs: IndexJob[];
+  /** Makes `enqueue` reject, as it does when Redis cannot be reached. */
+  failEnqueue(fail: boolean): void;
+}
+
+export function createFakeIndexQueue(): FakeIndexQueue {
+  const jobs: IndexJob[] = [];
+  let failing = false;
+  return {
+    jobs,
+    failEnqueue(fail) {
+      failing = fail;
+    },
+    enqueue(job) {
+      if (failing) {
+        return Promise.reject(new Error('The indexing queue did not accept the job in time'));
+      }
+      jobs.push(job);
+      return Promise.resolve();
+    },
+    isPending: (runId) => Promise.resolve(jobs.some((job) => job.runId === runId)),
+    close: () => Promise.resolve(),
+  };
+}
+
 export interface TestContext {
   env: Env;
   logger: Logger;
   db: Db;
   redis: Redis;
   app: Express;
+  /** The jobs the application has enqueued. Nothing runs them unless the test does. */
+  queue: FakeIndexQueue;
   /** Closes the database and Redis connections. Call in `afterAll`. */
   close: () => Promise<void>;
 }
@@ -69,13 +103,22 @@ export async function createTestContext(options: TestContextOptions = {}): Promi
   const db = createDb(env.DATABASE_URL);
   const redis = createRedis(env.REDIS_URL, logger);
   await waitForRedis(redis);
+  const queue = createFakeIndexQueue();
 
   return {
     env,
     logger,
     db,
     redis,
-    app: createApp({ env, logger, db, redis, fetch: options.fetch ?? noGithub }),
+    queue,
+    app: createApp({
+      env,
+      logger,
+      db,
+      redis,
+      indexQueue: queue,
+      fetch: options.fetch ?? noGithub,
+    }),
     close: async () => {
       await db.$disconnect();
       await redis.quit();

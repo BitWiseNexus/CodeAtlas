@@ -144,6 +144,22 @@ describe('POST /repositories through an installation', () => {
       aiProcessingAcknowledged: false,
       htmlUrl: 'https://github.com/octocat/Hello-World',
       createdAt: expect.any(String) as string,
+      latestRun: {
+        id: expect.any(String) as string,
+        type: 'full',
+        trigger: 'initial',
+        status: 'queued',
+        stage: null,
+        headCommitSha: null,
+        filesTotal: 0,
+        filesProcessed: 0,
+        filesChanged: 0,
+        errorCode: null,
+        errorMessage: null,
+        createdAt: expect.any(String) as string,
+        startedAt: null,
+        finishedAt: null,
+      },
     });
 
     const user = await ctx.db.user.findFirstOrThrow();

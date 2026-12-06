@@ -48,6 +48,10 @@ export interface FakeRepository {
   html_url: string;
   /** Not part of GitHub's answer; used by the branch endpoint. */
   branches: string[];
+  /** Not part of GitHub's answer: the commit each branch points at. */
+  heads: Record<string, string>;
+  /** Not part of GitHub's answer: the tar.gz snapshot of each commit, by SHA. */
+  archives: Record<string, Buffer>;
 }
 
 export interface FakeInstallation {
@@ -66,6 +70,12 @@ interface PendingCode {
 }
 
 type Failure = 'network' | 'server-error' | 'rate-limit' | null;
+/** Ways the snapshot download (not the API) can go wrong. */
+type DownloadFailure = 'network' | 'server-error' | 'cut-short' | null;
+
+function randomSha(): string {
+  return randomBytes(20).toString('hex');
+}
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -128,6 +138,9 @@ export function createFakeGithub() {
   const grants = new Map<number, Set<number>>();
 
   let failure: Failure = null;
+  let downloadFailure: DownloadFailure = null;
+  /** One-time download links handed out by the tarball endpoint: token → snapshot. */
+  const downloads = new Map<string, Buffer | null>();
   let tokenDelayMs = 0;
   let nextRepositoryId = 1_296_269;
   let nextInstallationId = 60_000_001;
@@ -141,6 +154,8 @@ export function createFakeGithub() {
     repository: 0,
     branch: 0,
     installationToken: 0,
+    tarball: 0,
+    download: 0,
   };
   /** Every token ever issued, so tests can assert none of them leaked. */
   const issuedTokens: string[] = [];
@@ -361,30 +376,55 @@ export function createFakeGithub() {
       });
     }
 
-    const repo = /^\/repos\/([^/]+)\/([^/]+)(?:\/branches\/(.+))?$/.exec(path);
+    const repo = /^\/repos\/([^/]+)\/([^/]+)(?:\/(branches|tarball)\/(.+))?$/.exec(path);
     if (repo && method === 'GET') {
-      const [, owner, name, branch] = repo;
-      if (branch === undefined) {
+      const [, owner, name, kind, rest] = repo;
+      if (kind === undefined) {
         calls.repository += 1;
-      } else {
+      } else if (kind === 'branches') {
         calls.branch += 1;
+      } else {
+        calls.tarball += 1;
       }
-      if (!user) {
+      // Repository content can be read with a user token or an installation token.
+      const installationId = installationTokens.get(token);
+      if (!user && (installationId === undefined || !installations.has(installationId))) {
         return badCredentials();
       }
       const fullName = `${owner ?? ''}/${name ?? ''}`.toLowerCase();
       const repository = [...repositories.values()].find(
         (candidate) => candidate.full_name.toLowerCase() === fullName,
       );
-      if (!repository || !userCanRead(user, repository)) {
+      const readable =
+        repository !== undefined &&
+        (user
+          ? userCanRead(user, repository)
+          : installationId !== undefined &&
+            (installed.get(installationId)?.has(repository.id) ?? false) &&
+            installations.get(installationId)?.suspended_at === null);
+      if (!repository || !readable) {
         return notFound();
       }
-      if (branch === undefined) {
+      if (kind === undefined) {
         return json(200, publicFields(repository));
       }
-      return repository.branches.includes(decodeURIComponent(branch))
-        ? json(200, { name: decodeURIComponent(branch), protected: false })
-        : json(404, { message: 'Branch not found' });
+      const ref = decodeURIComponent(rest ?? '');
+      if (kind === 'branches') {
+        const sha = repository.heads[ref];
+        return repository.branches.includes(ref) && sha !== undefined
+          ? json(200, { name: ref, commit: { sha }, protected: false })
+          : json(404, { message: 'Branch not found' });
+      }
+      // GitHub answers with a redirect to a short-lived download address.
+      const downloadToken = randomBytes(16).toString('hex');
+      downloads.set(downloadToken, repository.archives[ref] ?? null);
+      issuedTokens.push(downloadToken);
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: `https://codeload.github.com/${repository.full_name}/legacy.tar.gz/${ref}?token=${downloadToken}`,
+        },
+      });
     }
 
     return json(404, { message: `Not Found (fake GitHub has no ${method} ${url.href})` });
@@ -413,6 +453,42 @@ export function createFakeGithub() {
     }
     if (url.origin === 'https://api.github.com') {
       return handleApi(request, url);
+    }
+    if (url.origin === 'https://codeload.github.com' && request.method === 'GET') {
+      calls.download += 1;
+      if (request.headers.has('authorization')) {
+        throw new Error('The snapshot download must not carry an Authorization header');
+      }
+      if (downloadFailure === 'network') {
+        throw new TypeError('fetch failed');
+      }
+      if (downloadFailure === 'server-error') {
+        return new Response('<html>Unicorn!</html>', { status: 503 });
+      }
+      const downloadToken = url.searchParams.get('token') ?? '';
+      const archive = downloads.get(downloadToken);
+      // Each link works once, like a link that expires.
+      downloads.delete(downloadToken);
+      if (archive === undefined || archive === null) {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (downloadFailure === 'cut-short') {
+        // The connection drops after the first half of the snapshot.
+        const half = archive.subarray(0, Math.floor(archive.length / 2));
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array(half));
+              controller.error(new TypeError('terminated'));
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/x-gzip' } },
+        );
+      }
+      return new Response(new Uint8Array(archive), {
+        status: 200,
+        headers: { 'content-type': 'application/x-gzip' },
+      });
     }
     return json(404, { message: `Not Found (fake GitHub has no ${request.method} ${url.href})` });
   };
@@ -471,9 +547,45 @@ export function createFakeGithub() {
         language: input.language === undefined ? 'TypeScript' : input.language,
         html_url: `https://github.com/${input.owner}/${input.name}`,
         branches: [...new Set([defaultBranch, ...(input.branches ?? [])])],
+        heads: {},
+        archives: {},
       };
+      for (const branch of repository.branches) {
+        repository.heads[branch] = randomSha();
+      }
       repositories.set(repository.id, repository);
       return repository;
+    },
+
+    /**
+     * Pushes a commit: the branch (the default one unless named) now points at a new
+     * commit whose snapshot is `archive`, a tar.gz as built by `buildArchive`. Returns
+     * the commit SHA.
+     */
+    push(repository: FakeRepository, archive: Buffer, branch?: string): string {
+      const sha = randomSha();
+      const target = branch ?? repository.default_branch;
+      if (!repository.branches.includes(target)) {
+        repository.branches.push(target);
+      }
+      repository.heads[target] = sha;
+      repository.archives[sha] = archive;
+      return sha;
+    },
+
+    /** Deletes a branch, as its owner would on GitHub. */
+    deleteBranch(repository: FakeRepository, branch: string): void {
+      repository.branches = repository.branches.filter((name) => name !== branch);
+    },
+
+    /** Changes whether a repository is private, as its owner would on GitHub. */
+    setVisibility(repository: FakeRepository, visibility: 'public' | 'private'): void {
+      repository.private = visibility === 'private';
+    },
+
+    /** Makes snapshot downloads fail until called again with `null`. */
+    failDownloadsWith(mode: DownloadFailure): void {
+      downloadFailure = mode;
     },
 
     /** Installs the app on an account, covering the given repositories. */

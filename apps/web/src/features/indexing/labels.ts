@@ -1,0 +1,92 @@
+import type { IndexRun, IndexStage, RunStatus } from '@codeatlas/shared';
+
+export const RUN_STATUS_LABELS: Record<RunStatus, string> = {
+  queued: 'Queued',
+  running: 'Running',
+  completed: 'Completed',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+};
+
+export const RUN_STATUS_CLASSES: Record<RunStatus, string> = {
+  queued: 'border-slate-600 text-slate-300',
+  running: 'border-sky-700 text-sky-300',
+  completed: 'border-emerald-700 text-emerald-300',
+  failed: 'border-red-700 text-red-300',
+  cancelled: 'border-slate-600 text-slate-400',
+};
+
+const STAGE_LABELS: Record<IndexStage, string> = {
+  fetching: 'Downloading the repository',
+  filtering: 'Checking files',
+  parsing: 'Reading code',
+  graph: 'Linking symbols',
+  embedding: 'Preparing search',
+  finalizing: 'Saving',
+};
+
+const TRIGGER_LABELS: Record<IndexRun['trigger'], string> = {
+  initial: 'When connected',
+  manual: 'Started by you',
+  webhook: 'After a push',
+  reconcile: 'Scheduled check',
+};
+
+/** Why a file was left out, in words. Reasons this version does not know are shown as they are. */
+const SKIP_REASON_LABELS: Record<string, string> = {
+  excluded_directory: 'In a dependency or build directory',
+  secret_file: 'May contain secrets',
+  lockfile: 'Lockfile',
+  generated: 'Generated file',
+  binary: 'Binary file',
+  too_large: 'Too large',
+  minified: 'Minified code',
+  symlink: 'Symbolic link',
+};
+
+export function triggerLabel(trigger: IndexRun['trigger']): string {
+  return TRIGGER_LABELS[trigger];
+}
+
+export function skipReasonLabel(reason: string): string {
+  return SKIP_REASON_LABELS[reason] ?? reason;
+}
+
+/** One line saying what an active run is doing right now. */
+export function progressText(run: IndexRun): string {
+  if (run.status === 'queued' || run.stage === null) {
+    return 'Waiting for a worker to pick it up…';
+  }
+  const label = STAGE_LABELS[run.stage];
+  if (run.stage === 'fetching') {
+    return run.filesProcessed > 0
+      ? `${label} · ${run.filesProcessed.toLocaleString()} files so far`
+      : `${label}…`;
+  }
+  if (run.filesTotal > 0) {
+    return `${label} · ${run.filesProcessed.toLocaleString()} of ${run.filesTotal.toLocaleString()} files`;
+  }
+  return `${label}…`;
+}
+
+/** How long a run took, or has been taking, e.g. `42 s` or `3 min 5 s`. */
+export function durationText(run: IndexRun, now: number = Date.now()): string | null {
+  if (run.startedAt === null) {
+    return null;
+  }
+  const end = run.finishedAt === null ? now : Date.parse(run.finishedAt);
+  const seconds = Math.max(0, Math.round((end - Date.parse(run.startedAt)) / 1000));
+  if (seconds < 60) {
+    return `${String(seconds)} s`;
+  }
+  return `${String(Math.floor(seconds / 60))} min ${String(seconds % 60)} s`;
+}
+
+const dateTimeFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+});
+
+export function formatDateTime(iso: string): string {
+  return dateTimeFormat.format(new Date(iso));
+}

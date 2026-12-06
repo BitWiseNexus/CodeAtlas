@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { indexRunSchema } from './indexing.js';
 
 export const repositoryStatusSchema = z.enum([
   /** Connected; nothing indexed yet. */
@@ -33,6 +34,8 @@ export const repositorySchema = z.object({
   aiProcessingAcknowledged: z.boolean(),
   htmlUrl: z.string().nullable(),
   createdAt: z.iso.datetime(),
+  /** The most recent index run, whatever its outcome; null before the first one. */
+  latestRun: indexRunSchema.nullable(),
 });
 
 export type Repository = z.infer<typeof repositorySchema>;

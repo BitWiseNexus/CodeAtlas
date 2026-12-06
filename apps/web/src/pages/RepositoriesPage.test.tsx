@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiClientError } from '../lib/api/client';
 import { fetchInstallations } from '../lib/api/github';
 import { disconnectRepository, fetchRepositories, updateRepository } from '../lib/api/repositories';
+import { COMPLETED_RUN, FAILED_RUN, QUEUED_RUN, RUNNING_RUN } from '../test/fixtures';
 import { renderWithQueryClient } from '../test/render';
 import { RepositoriesPage } from './RepositoriesPage';
 
@@ -41,6 +42,7 @@ const HELLO: Repository = {
   aiProcessingAcknowledged: false,
   htmlUrl: 'https://github.com/octocat/Hello-World',
   createdAt: '2026-12-06T10:00:00.000Z',
+  latestRun: null,
 };
 
 const SECRET: Repository = {
@@ -81,14 +83,14 @@ describe('RepositoriesPage', () => {
     expect(within(list).getAllByRole('listitem')).toHaveLength(2);
 
     const hello = within(card('octocat/Hello-World'));
+    // The name leads to the repository's own page; GitHub is a separate link.
     expect(hello.getByRole('link', { name: 'octocat/Hello-World' })).toHaveAttribute(
       'href',
-      'https://github.com/octocat/Hello-World',
+      `/repos/${HELLO.id}`,
     );
-    expect(hello.getByRole('link', { name: 'octocat/Hello-World' })).toHaveAttribute(
-      'rel',
-      'noopener noreferrer',
-    );
+    const onGithub = hello.getByRole('link', { name: 'octocat/Hello-World on GitHub' });
+    expect(onGithub).toHaveAttribute('href', 'https://github.com/octocat/Hello-World');
+    expect(onGithub).toHaveAttribute('rel', 'noopener noreferrer');
     expect(hello.getByText('Public')).toBeInTheDocument();
     expect(hello.getByText('Not indexed yet')).toBeInTheDocument();
     expect(hello.getByText('My first repository')).toBeInTheDocument();
@@ -243,5 +245,56 @@ describe('RepositoriesPage', () => {
     expect(revoked.getByText(/GitHub no longer lets CodeAtlas read/)).toBeInTheDocument();
     expect(revoked.queryByText(/AI features are off/)).not.toBeInTheDocument();
     expect(revoked.getByRole('button', { name: 'Disconnect octocat/secret-plans' })).toBeEnabled();
+  });
+
+  it('shows what a run in progress is doing', async () => {
+    fetchRepositoriesMock.mockResolvedValue([
+      { ...HELLO, status: 'indexing', latestRun: RUNNING_RUN },
+    ]);
+    renderWithQueryClient(<RepositoriesPage />);
+    await screen.findByText('octocat/Hello-World');
+
+    const hello = within(card('octocat/Hello-World'));
+    expect(hello.getByText('Indexing…')).toBeInTheDocument();
+    expect(hello.getByRole('status')).toHaveTextContent('Checking files · 50 of 200 files');
+  });
+
+  it('refreshes by itself while a repository is being indexed', async () => {
+    fetchRepositoriesMock
+      .mockResolvedValueOnce([{ ...HELLO, status: 'pending', latestRun: QUEUED_RUN }])
+      .mockResolvedValue([{ ...HELLO, status: 'ready', fileCount: 150, latestRun: COMPLETED_RUN }]);
+    renderWithQueryClient(<RepositoriesPage />);
+    await screen.findByText('octocat/Hello-World');
+    expect(within(card('octocat/Hello-World')).getByRole('status')).toHaveTextContent(
+      'Waiting for a worker to pick it up…',
+    );
+
+    // Nothing is clicked: the list asks again on its own.
+    expect(await screen.findByText('Ready', {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(within(card('octocat/Hello-World')).getByText(/150 files indexed/)).toBeInTheDocument();
+    expect(within(card('octocat/Hello-World')).queryByRole('status')).not.toBeInTheDocument();
+  }, 10_000);
+
+  it('does not keep asking when nothing is being indexed', async () => {
+    renderWithQueryClient(<RepositoriesPage />);
+    await screen.findByText('octocat/Hello-World');
+
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+
+    expect(fetchRepositoriesMock).toHaveBeenCalledTimes(1);
+  }, 10_000);
+
+  it('says why indexing failed', async () => {
+    fetchRepositoriesMock.mockResolvedValue([
+      { ...HELLO, status: 'failed', latestRun: FAILED_RUN },
+    ]);
+    renderWithQueryClient(<RepositoriesPage />);
+    await screen.findByText('octocat/Hello-World');
+
+    const hello = within(card('octocat/Hello-World'));
+    expect(hello.getByText('Indexing failed')).toBeInTheDocument();
+    expect(
+      hello.getByText('The tracked branch does not exist in the repository.'),
+    ).toBeInTheDocument();
   });
 });

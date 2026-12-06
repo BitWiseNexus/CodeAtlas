@@ -87,6 +87,7 @@ const CONNECTED: Repository = {
   aiProcessingAcknowledged: false,
   htmlUrl: null,
   createdAt: '2026-12-06T10:00:00.000Z',
+  latestRun: null,
 };
 
 function page(
