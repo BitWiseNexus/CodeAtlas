@@ -115,6 +115,8 @@ CodeAtlas signs users in and reads repositories through a GitHub App. A GitHub A
    node -e "console.log(require('fs').readFileSync(process.argv[1]).toString('base64'))" path/to/key.pem
    ```
 
+   The value must stay on one line. If your terminal breaks it into several lines when you copy it, add `> key.b64` to the command, copy the line from that file, and delete the file afterwards.
+
    Treat it like a password. Once it is in `.env`, delete the `.pem` file.
 
 8. Restart `npm run dev` and open http://localhost:5173. You are sent to the login page; **Sign in with GitHub** takes you to GitHub and back.
