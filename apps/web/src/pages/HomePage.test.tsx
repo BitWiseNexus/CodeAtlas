@@ -1,16 +1,29 @@
 import { fireEvent, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fetchCurrentUser } from '../lib/api/auth';
 import { ApiClientError } from '../lib/api/client';
 import { fetchHealth } from '../lib/api/health';
 import { renderWithQueryClient } from '../test/render';
 import { HomePage } from './HomePage';
 
 vi.mock('../lib/api/health');
+vi.mock('../lib/api/auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/api/auth')>()),
+  fetchCurrentUser: vi.fn(),
+}));
 
 const fetchHealthMock = vi.mocked(fetchHealth);
+const fetchCurrentUserMock = vi.mocked(fetchCurrentUser);
 
 beforeEach(() => {
   fetchHealthMock.mockReset();
+  fetchCurrentUserMock.mockReset();
+  fetchCurrentUserMock.mockResolvedValue({
+    id: 'u1',
+    login: 'octocat',
+    name: null,
+    avatarUrl: null,
+  });
 });
 
 describe('HomePage', () => {
@@ -22,6 +35,15 @@ describe('HomePage', () => {
     expect(screen.getByRole('heading', { name: 'CodeAtlas' })).toBeInTheDocument();
     expect(screen.getByText('Checking API…')).toBeInTheDocument();
     expect(await screen.findByText('API online · v1.2.3')).toBeInTheDocument();
+  });
+
+  it('shows the signed-in user with a sign-out button', async () => {
+    fetchHealthMock.mockResolvedValue({ status: 'ok', version: '1.2.3' });
+
+    renderWithQueryClient(<HomePage />);
+
+    expect(await screen.findByText('octocat')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
   });
 
   it('shows a readable error when the API is down', async () => {

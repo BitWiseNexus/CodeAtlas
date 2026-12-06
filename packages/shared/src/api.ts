@@ -6,10 +6,14 @@ import { z } from 'zod';
  */
 export const errorCodeSchema = z.enum([
   'VALIDATION_ERROR',
+  'UNAUTHENTICATED',
+  'GITHUB_REAUTH_REQUIRED',
+  'CSRF_REJECTED',
   'NOT_FOUND',
   'PAYLOAD_TOO_LARGE',
   'RATE_LIMITED',
   'INTERNAL_ERROR',
+  'GITHUB_UNAVAILABLE',
   'SERVICE_UNAVAILABLE',
 ]);
 

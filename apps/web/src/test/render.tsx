@@ -1,6 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render } from '@testing-library/react';
 import type { ReactElement } from 'react';
+import { createMemoryRouter, RouterProvider, type RouteObject } from 'react-router';
+import { createQueryClient } from '../lib/queryClient';
 
 /**
  * Renders a component inside a fresh TanStack Query client. Retries are disabled so a
@@ -11,5 +13,31 @@ export function renderWithQueryClient(ui: ReactElement) {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
 
-  return render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
+  return {
+    queryClient,
+    ...render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>),
+  };
+}
+
+/**
+ * Renders a set of routes at `initialPath` with an in-memory router and the application's
+ * real query client configuration (retries off), for tests that involve navigation.
+ */
+export function renderRoutes(routes: RouteObject[], initialPath: string) {
+  const queryClient = createQueryClient();
+  queryClient.setDefaultOptions({
+    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
+    mutations: { retry: false },
+  });
+  const router = createMemoryRouter(routes, { initialEntries: [initialPath] });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  /** Current location as `pathname + search`. */
+  const location = () => `${router.state.location.pathname}${router.state.location.search}`;
+  return { queryClient, router, location };
 }

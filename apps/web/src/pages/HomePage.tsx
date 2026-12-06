@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { ErrorMessage } from '../components/ErrorMessage';
+import { UserMenu } from '../features/auth/UserMenu';
 import { fetchHealth } from '../lib/api/health';
 
 export function HomePage() {
@@ -9,7 +10,11 @@ export function HomePage() {
   });
 
   return (
-    <main className="flex min-h-screen flex-col items-center justify-center gap-6 bg-slate-950 px-6 text-slate-100">
+    <main className="relative flex min-h-screen flex-col items-center justify-center gap-6 bg-slate-950 px-6 text-slate-100">
+      <div className="absolute top-4 right-6">
+        <UserMenu />
+      </div>
+
       <div className="text-center">
         <h1 className="text-4xl font-semibold tracking-tight">CodeAtlas</h1>
         <p className="mt-2 text-slate-400">AI-powered GitHub repository intelligence</p>

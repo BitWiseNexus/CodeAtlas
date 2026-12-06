@@ -3,7 +3,12 @@ import { apiErrorSchema } from '@codeatlas/shared';
 import express from 'express';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createBareApp, createTestContext, type TestContext } from '../../test/context.js';
+import {
+  createBareApp,
+  createTestContext,
+  CSRF_HEADERS,
+  type TestContext,
+} from '../../test/context.js';
 import { AppError } from '../lib/errors.js';
 import { createLogger } from '../lib/logger.js';
 
@@ -172,6 +177,7 @@ describe('error handling in the real application', () => {
   it('rejects a JSON body over the 100 KB limit', async () => {
     const response = await request(ctx.app)
       .post('/api/v1/anything')
+      .set(CSRF_HEADERS)
       .send({ text: 'x'.repeat(150 * 1024) });
 
     expect(response.status).toBe(413);

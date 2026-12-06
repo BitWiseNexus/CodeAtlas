@@ -1,7 +1,10 @@
 import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '../generated/prisma/client.js';
+import { PrismaClient, type Prisma } from '../generated/prisma/client.js';
 
 export type Db = PrismaClient;
+
+/** The client itself or the handle passed to an interactive transaction. */
+export type DbClient = Db | Prisma.TransactionClient;
 
 /**
  * Creates the database client. Connections are opened lazily on first use, so this

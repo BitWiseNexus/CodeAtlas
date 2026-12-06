@@ -2,6 +2,12 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 
+/** True for the canonical base64 encoding of exactly 32 bytes (an AES-256 key). */
+function isBase64Key(value: string): boolean {
+  const bytes = Buffer.from(value, 'base64');
+  return bytes.length === 32 && bytes.toString('base64') === value;
+}
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
@@ -9,6 +15,13 @@ const envSchema = z.object({
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
   REDIS_URL: z.url({ protocol: /^rediss?$/ }),
+  /** OAuth credentials of the GitHub App (its client ID is not the numeric app ID). */
+  GITHUB_APP_CLIENT_ID: z.string().min(1),
+  GITHUB_APP_CLIENT_SECRET: z.string().min(1),
+  /** Key that encrypts stored GitHub tokens. */
+  TOKEN_ENCRYPTION_KEY: z
+    .string()
+    .refine(isBase64Key, 'must be 32 random bytes encoded as base64 (see .env.example)'),
 });
 
 export type Env = z.infer<typeof envSchema>;

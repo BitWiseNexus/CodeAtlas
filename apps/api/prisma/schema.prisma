@@ -26,5 +26,26 @@ model User {
   updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
   lastLoginAt  DateTime? @map("last_login_at") @db.Timestamptz(3)
 
+  githubCredential GithubCredential?
+
   @@map("users")
+}
+
+/// Encrypted GitHub user tokens. Kept apart from `users` so ordinary queries never load
+/// ciphertext. Only the `github` module reads or writes this table.
+model GithubCredential {
+  userId                String    @id @map("user_id") @db.Uuid
+  /// AES-256-GCM: iv ‖ auth tag ‖ ciphertext.
+  accessTokenEnc        Bytes     @map("access_token_enc")
+  /// Null when the GitHub App issues tokens that do not expire.
+  accessTokenExpiresAt  DateTime? @map("access_token_expires_at") @db.Timestamptz(3)
+  refreshTokenEnc       Bytes?    @map("refresh_token_enc")
+  refreshTokenExpiresAt DateTime? @map("refresh_token_expires_at") @db.Timestamptz(3)
+  /// Version of the encryption key both tokens were sealed with.
+  keyVersion            Int       @default(1) @map("key_version") @db.SmallInt
+  updatedAt             DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("github_credentials")
 }

@@ -5,6 +5,9 @@ const validEnv = {
   WEB_ORIGIN: 'http://localhost:5173',
   DATABASE_URL: 'postgresql://codeatlas:pw@localhost:5433/codeatlas',
   REDIS_URL: 'redis://localhost:6380',
+  GITHUB_APP_CLIENT_ID: 'Iv23liExampleClientId',
+  GITHUB_APP_CLIENT_SECRET: 'example-client-secret',
+  TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
 };
 
 function issuesOf(source: Record<string, string | undefined>): string {
@@ -47,6 +50,9 @@ describe('parseEnv', () => {
     expect(message).toMatch(/WEB_ORIGIN/);
     expect(message).toMatch(/DATABASE_URL/);
     expect(message).toMatch(/REDIS_URL/);
+    expect(message).toMatch(/GITHUB_APP_CLIENT_ID/);
+    expect(message).toMatch(/GITHUB_APP_CLIENT_SECRET/);
+    expect(message).toMatch(/TOKEN_ENCRYPTION_KEY/);
     expect(message).toMatch(/\.env\.example/);
   });
 
@@ -98,5 +104,17 @@ describe('parseEnv', () => {
     expect(message).toMatch(/DATABASE_URL/);
     expect(message).not.toMatch(/hunter2-super-secret/);
     expect(message).not.toMatch(/admin/);
+  });
+
+  it.each([
+    ['too short', Buffer.alloc(16, 1).toString('base64')],
+    ['too long', Buffer.alloc(48, 1).toString('base64')],
+    ['not base64', 'this is definitely not a base64 encoded key!'],
+    ['hex instead of base64', 'ab'.repeat(32)],
+  ])('rejects an encryption key that is %s without echoing it', (_label, key) => {
+    const message = issuesOf({ ...validEnv, TOKEN_ENCRYPTION_KEY: key });
+
+    expect(message).toMatch(/TOKEN_ENCRYPTION_KEY: must be 32 random bytes encoded as base64/);
+    expect(message).not.toContain(key);
   });
 });

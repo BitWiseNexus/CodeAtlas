@@ -1,12 +1,19 @@
 import express, { type Express, type RequestHandler } from 'express';
 import type { Env } from './config/env.js';
+import { tokenCipherFromEnv } from './lib/crypto.js';
 import type { Db } from './lib/db.js';
 import type { Logger } from './lib/logger.js';
 import type { Redis } from './lib/redis.js';
+import { createSessionStore } from './lib/session.js';
+import { loadSession } from './middleware/auth.js';
+import { csrfProtection } from './middleware/csrf.js';
 import { errorHandler, notFoundHandler } from './middleware/error.js';
 import { rateLimit } from './middleware/rateLimit.js';
 import { requestId } from './middleware/requestId.js';
 import { securityMiddleware } from './middleware/security.js';
+import { createAuthRouter } from './modules/auth/routes.js';
+import { createAuthService } from './modules/auth/service.js';
+import { createGithubModule } from './modules/github/index.js';
 import { createHealthRouter } from './modules/health/routes.js';
 
 export interface AppDependencies {
@@ -14,6 +21,8 @@ export interface AppDependencies {
   logger: Logger;
   db: Db;
   redis: Redis;
+  /** Used for every call to GitHub. Tests replace it with a fake; defaults to the global. */
+  fetch?: typeof fetch;
 }
 
 /** Baseline limit for every API route except the health probes. */
@@ -52,7 +61,20 @@ function requestLogger(logger: Logger): RequestHandler {
  * Express 5 forwards errors thrown by async handlers to the error middleware itself,
  * so routes need no wrapper.
  */
-export function createApp({ env, logger, db, redis }: AppDependencies): Express {
+export function createApp(deps: AppDependencies): Express {
+  const { env, logger, db, redis } = deps;
+
+  const sessions = createSessionStore(redis);
+  const github = createGithubModule({
+    env,
+    db,
+    redis,
+    logger,
+    cipher: tokenCipherFromEnv(env),
+    fetch: deps.fetch ?? globalThis.fetch,
+  });
+  const auth = createAuthService({ env, db, redis, logger, github });
+
   const app = express();
   app.disable('x-powered-by');
 
@@ -66,10 +88,23 @@ export function createApp({ env, logger, db, redis }: AppDependencies): Express 
   // when Redis is down and are called frequently by monitoring.
   api.use('/health', createHealthRouter({ db, redis }));
 
-  api.use(rateLimit({ redis, logger, ...GLOBAL_RATE_LIMIT }));
+  // The session is looked up before rate limiting so signed-in users are counted
+  // individually; anonymous requests are counted by address.
+  api.use(loadSession(sessions, env));
+  api.use(
+    rateLimit({
+      redis,
+      logger,
+      ...GLOBAL_RATE_LIMIT,
+      key: (req, res) =>
+        res.locals.session ? `user:${res.locals.session.userId}` : `ip:${req.ip ?? 'unknown'}`,
+    }),
+  );
+  // Every state-changing request is checked, before its body is even parsed.
+  api.use(csrfProtection(env));
   api.use(express.json({ limit: JSON_BODY_LIMIT }));
 
-  // Feature routers are mounted here from Phase 3 onwards.
+  api.use('/auth', createAuthRouter({ env, logger, redis, sessions, auth }));
 
   app.use('/api/v1', api);
 

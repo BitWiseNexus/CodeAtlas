@@ -1,4 +1,4 @@
-import type { Request, RequestHandler } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
 import { z } from 'zod';
 import { rateLimited } from '../lib/errors.js';
 import type { Logger } from '../lib/logger.js';
@@ -30,10 +30,10 @@ export interface RateLimitOptions {
   limit: number;
   windowMs: number;
   /**
-   * Identifies the client. Defaults to the remote address; routes behind authentication
-   * should pass the session user ID instead.
+   * Identifies the client. Defaults to the remote address. A limiter that runs after
+   * `loadSession` can use `res.locals.session` to count per signed-in user instead.
    */
-  key?: (req: Request) => string;
+  key?: (req: Request, res: Response) => string;
 }
 
 /**
@@ -55,7 +55,7 @@ export function rateLimit(options: RateLimitOptions): RequestHandler {
       const result: unknown = await redis.eval(
         INCREMENT_SCRIPT,
         1,
-        `ratelimit:${name}:${clientKey(req)}`,
+        `ratelimit:${name}:${clientKey(req, res)}`,
         windowMs,
       );
       [count, ttlMs] = scriptResultSchema.parse(result);

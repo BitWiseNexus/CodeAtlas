@@ -1,0 +1,128 @@
+import type { Octokit } from '@octokit/rest';
+import { z } from 'zod';
+import type { Env } from '../../config/env.js';
+import type { TokenCipher } from '../../lib/crypto.js';
+import type { Db, DbClient } from '../../lib/db.js';
+import { githubUnavailable } from '../../lib/errors.js';
+import type { Logger } from '../../lib/logger.js';
+import type { Redis } from '../../lib/redis.js';
+import { saveCredentials, sealGrant, type SealedCredentials } from './credentials.js';
+import { createOAuthClient } from './oauth.js';
+import { createOctokit, createUserClientFactory } from './userClient.js';
+
+export { OAuthRejectedError } from './oauth.js';
+export type { SealedCredentials } from './credentials.js';
+
+/** The parts of a GitHub account CodeAtlas keeps. Email is deliberately not requested. */
+export interface GithubProfile {
+  githubUserId: bigint;
+  login: string;
+  name: string | null;
+  avatarUrl: string | null;
+}
+
+const githubUserSchema = z.object({
+  id: z.number().int().positive(),
+  login: z.string().min(1).max(100),
+  name: z.string().max(300).nullish(),
+  avatar_url: z.string().max(2000).nullish(),
+});
+
+/** Only an `https:` avatar is kept, because the web app renders it as an image source. */
+function safeAvatarUrl(value: string | null | undefined): string | null {
+  if (!value) {
+    return null;
+  }
+  try {
+    return new URL(value).protocol === 'https:' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface GithubModule {
+  /** The GitHub page that asks the user to authorize the app. */
+  authorizeUrl(params: { state: string; codeChallenge: string; redirectUri: string }): string;
+  /**
+   * Finishes a sign-in: exchanges the authorization code and reads the user's profile.
+   * The tokens come back encrypted. Throws `OAuthRejectedError` if GitHub refuses the code.
+   */
+  exchangeCode(params: {
+    code: string;
+    codeVerifier: string;
+    redirectUri: string;
+  }): Promise<{ profile: GithubProfile; credentials: SealedCredentials }>;
+  /** Stores a user's encrypted credentials. Accepts a transaction handle. */
+  saveCredentials(db: DbClient, userId: string, credentials: SealedCredentials): Promise<void>;
+  /** An Octokit client acting as the user, with the token refreshed if needed. */
+  getUserOctokit(userId: string): Promise<Octokit>;
+}
+
+export interface GithubDependencies {
+  env: Pick<Env, 'GITHUB_APP_CLIENT_ID' | 'GITHUB_APP_CLIENT_SECRET'>;
+  db: Db;
+  redis: Redis;
+  logger: Logger;
+  cipher: TokenCipher;
+  /** Replaceable so tests can stand in for GitHub. */
+  fetch: typeof fetch;
+}
+
+/**
+ * The only place GitHub tokens exist in plaintext. Other modules get encrypted credentials
+ * or a ready-made client from here, never a token.
+ */
+export function createGithubModule(deps: GithubDependencies): GithubModule {
+  const { env, db, redis, logger, cipher } = deps;
+
+  const oauth = createOAuthClient({
+    clientId: env.GITHUB_APP_CLIENT_ID,
+    clientSecret: env.GITHUB_APP_CLIENT_SECRET,
+    fetch: deps.fetch,
+  });
+
+  async function fetchProfile(accessToken: string): Promise<GithubProfile> {
+    let data: unknown;
+    try {
+      ({ data } = await createOctokit(
+        accessToken,
+        deps.fetch,
+        logger,
+      ).rest.users.getAuthenticated());
+    } catch (error) {
+      throw githubUnavailable(error);
+    }
+
+    const parsed = githubUserSchema.safeParse(data);
+    if (!parsed.success) {
+      throw githubUnavailable(new Error('Unexpected response from GitHub for the user profile'));
+    }
+    return {
+      githubUserId: BigInt(parsed.data.id),
+      login: parsed.data.login,
+      name: parsed.data.name ?? null,
+      avatarUrl: safeAvatarUrl(parsed.data.avatar_url),
+    };
+  }
+
+  return {
+    authorizeUrl: (params) => oauth.authorizeUrl(params),
+
+    async exchangeCode(params) {
+      const grant = await oauth.exchangeCode(params);
+      const profile = await fetchProfile(grant.accessToken);
+      return { profile, credentials: sealGrant(cipher, grant) };
+    },
+
+    saveCredentials,
+
+    getUserOctokit: createUserClientFactory({
+      db,
+      redis,
+      logger,
+      cipher,
+      oauth,
+      fetch: deps.fetch,
+    }),
+  };
+}

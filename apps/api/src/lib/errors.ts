@@ -37,3 +37,35 @@ export function rateLimited(retryAfterSeconds: number): AppError {
     details: { retryAfterSeconds },
   });
 }
+
+export function unauthenticated(): AppError {
+  return new AppError('UNAUTHENTICATED', 401, 'Sign in to continue');
+}
+
+export function csrfRejected(): AppError {
+  return new AppError('CSRF_REJECTED', 403, 'Request rejected: it did not come from the web app');
+}
+
+/** The stored GitHub authorization can no longer be used; the user has to sign in again. */
+export function githubReauthRequired(): AppError {
+  return new AppError(
+    'GITHUB_REAUTH_REQUIRED',
+    401,
+    'Your GitHub authorization has expired. Sign in again to continue.',
+  );
+}
+
+export function githubUnavailable(cause?: unknown): AppError {
+  return new AppError(
+    'GITHUB_UNAVAILABLE',
+    502,
+    'GitHub could not be reached. Try again shortly.',
+    {
+      cause,
+    },
+  );
+}
+
+export function serviceUnavailable(message: string, cause?: unknown): AppError {
+  return new AppError('SERVICE_UNAVAILABLE', 503, message, { cause });
+}
