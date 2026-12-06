@@ -17,6 +17,37 @@ jobs:
     name: Lint, typecheck, test, build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+
+    # The API integration tests run against real PostgreSQL (with pgvector) and Redis.
+    # Images match docker-compose.yml. The password is a throwaway for these job-scoped containers.
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg19
+        env:
+          POSTGRES_USER: codeatlas
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: codeatlas
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U codeatlas -d codeatlas"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:8.12-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      DATABASE_URL: postgresql://codeatlas:ci-only-password@localhost:5432/codeatlas
+      REDIS_URL: redis://localhost:6379
+
     steps:
       - uses: actions/checkout@v7
 

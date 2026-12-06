@@ -3,15 +3,29 @@ import { EnvValidationError, parseEnv } from './env.js';
 
 const validEnv = {
   WEB_ORIGIN: 'http://localhost:5173',
+  DATABASE_URL: 'postgresql://codeatlas:pw@localhost:5433/codeatlas',
+  REDIS_URL: 'redis://localhost:6380',
 };
+
+function issuesOf(source: Record<string, string | undefined>): string {
+  try {
+    parseEnv(source);
+  } catch (error) {
+    if (error instanceof EnvValidationError) {
+      return error.message;
+    }
+    throw error;
+  }
+  throw new Error('Expected parseEnv to throw');
+}
 
 describe('parseEnv', () => {
   it('applies defaults when only required variables are set', () => {
     expect(parseEnv(validEnv)).toEqual({
       NODE_ENV: 'development',
       PORT: 3001,
-      WEB_ORIGIN: 'http://localhost:5173',
       LOG_LEVEL: 'info',
+      ...validEnv,
     });
   });
 
@@ -26,28 +40,63 @@ describe('parseEnv', () => {
     });
   });
 
-  it('fails with a clear error naming the missing variable', () => {
+  it('fails with a clear error naming every missing required variable', () => {
     expect(() => parseEnv({})).toThrow(EnvValidationError);
-    expect(() => parseEnv({})).toThrow(/WEB_ORIGIN/);
-    expect(() => parseEnv({})).toThrow(/\.env\.example/);
+
+    const message = issuesOf({});
+    expect(message).toMatch(/WEB_ORIGIN/);
+    expect(message).toMatch(/DATABASE_URL/);
+    expect(message).toMatch(/REDIS_URL/);
+    expect(message).toMatch(/\.env\.example/);
   });
 
   it('reports every invalid variable at once', () => {
-    let caught: unknown;
-    try {
-      parseEnv({ WEB_ORIGIN: 'not-a-url', PORT: '99999', LOG_LEVEL: 'loud' });
-    } catch (error) {
-      caught = error;
-    }
+    const message = issuesOf({
+      ...validEnv,
+      WEB_ORIGIN: 'not-a-url',
+      PORT: '99999',
+      LOG_LEVEL: 'loud',
+    });
 
-    expect(caught).toBeInstanceOf(EnvValidationError);
-    const issues = (caught as EnvValidationError).issues.join('\n');
-    expect(issues).toMatch(/WEB_ORIGIN/);
-    expect(issues).toMatch(/PORT/);
-    expect(issues).toMatch(/LOG_LEVEL/);
+    expect(message).toMatch(/WEB_ORIGIN/);
+    expect(message).toMatch(/PORT/);
+    expect(message).toMatch(/LOG_LEVEL/);
   });
 
-  it('rejects a non-HTTP origin', () => {
-    expect(() => parseEnv({ WEB_ORIGIN: 'ftp://localhost:5173' })).toThrow(/WEB_ORIGIN/);
+  it('rejects a non-HTTP web origin', () => {
+    expect(issuesOf({ ...validEnv, WEB_ORIGIN: 'ftp://localhost:5173' })).toMatch(/WEB_ORIGIN/);
+  });
+
+  it('rejects connection strings with the wrong protocol', () => {
+    const message = issuesOf({
+      ...validEnv,
+      DATABASE_URL: 'mysql://user:pw@localhost:3306/db',
+      REDIS_URL: 'http://localhost:6380',
+    });
+
+    expect(message).toMatch(/DATABASE_URL/);
+    expect(message).toMatch(/REDIS_URL/);
+  });
+
+  it('accepts the postgres:// and rediss:// protocol variants', () => {
+    const env = parseEnv({
+      ...validEnv,
+      DATABASE_URL: 'postgres://user:pw@db.example.com:5432/app',
+      REDIS_URL: 'rediss://cache.example.com:6380',
+    });
+
+    expect(env.DATABASE_URL).toBe('postgres://user:pw@db.example.com:5432/app');
+    expect(env.REDIS_URL).toBe('rediss://cache.example.com:6380');
+  });
+
+  it('never echoes credentials from an invalid connection string', () => {
+    const message = issuesOf({
+      ...validEnv,
+      DATABASE_URL: 'mysql://admin:hunter2-super-secret@localhost:3306/db',
+    });
+
+    expect(message).toMatch(/DATABASE_URL/);
+    expect(message).not.toMatch(/hunter2-super-secret/);
+    expect(message).not.toMatch(/admin/);
   });
 });

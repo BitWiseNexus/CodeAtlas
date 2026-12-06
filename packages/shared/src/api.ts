@@ -1,8 +1,34 @@
 import { z } from 'zod';
 
 /**
+ * Error codes the API currently returns. New codes are added here in the phase that
+ * introduces them, so both apps agree on the list.
+ */
+export const errorCodeSchema = z.enum([
+  'VALIDATION_ERROR',
+  'NOT_FOUND',
+  'PAYLOAD_TOO_LARGE',
+  'RATE_LIMITED',
+  'INTERNAL_ERROR',
+  'SERVICE_UNAVAILABLE',
+]);
+
+export type ErrorCode = z.infer<typeof errorCodeSchema>;
+
+/** One problem found while validating a request. `path` is e.g. `body.query`. */
+export const validationIssueSchema = z.object({
+  path: z.string(),
+  message: z.string(),
+});
+
+export type ValidationIssue = z.infer<typeof validationIssueSchema>;
+
+/**
  * Error envelope returned by every failing API request.
- * `details` varies by error code (validation issues, quota reset time, ...).
+ *
+ * `code` is a plain string here (not the enum) so that a client built against an older
+ * version of this package still accepts codes added later. `details` varies by code:
+ * a list of validation issues, failed readiness checks, a quota reset time, ...
  */
 export const apiErrorSchema = z.object({
   error: z.object({

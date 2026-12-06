@@ -1,16 +1,17 @@
 import { healthResponseSchema, type Health } from '@codeatlas/shared';
+import { ApiClientError, apiClient } from './client';
 
-/** Calls the API liveness endpoint through the Vite proxy and validates the response. */
+/** Calls the API liveness endpoint and validates the response. */
 export async function fetchHealth(signal?: AbortSignal): Promise<Health> {
-  const response = await fetch('/api/v1/health', {
-    headers: { Accept: 'application/json' },
-    ...(signal ? { signal } : {}),
-  });
+  const response = await apiClient.get<unknown>('/health', signal ? { signal } : {});
 
-  if (!response.ok) {
-    throw new Error(`The API responded with status ${String(response.status)}.`);
+  const parsed = healthResponseSchema.safeParse(response.data);
+  if (!parsed.success) {
+    throw new ApiClientError(
+      'UNEXPECTED_RESPONSE',
+      'The API returned an unexpected response. The web app and API may be out of sync.',
+      { status: response.status },
+    );
   }
-
-  const body: unknown = await response.json();
-  return healthResponseSchema.parse(body).data;
+  return parsed.data.data;
 }

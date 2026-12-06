@@ -10,6 +10,9 @@ node_modules/
 dist/
 *.tsbuildinfo
 
+# Generated Prisma client (recreated by `npm run db:generate`)
+apps/api/src/generated/
+
 # Environment files (never commit real values)
 .env
 .env.*

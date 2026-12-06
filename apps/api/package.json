@@ -5,25 +5,36 @@
   "description": "CodeAtlas REST API and background worker",
   "type": "module",
   "scripts": {
-    "dev": "tsx watch --clear-screen=false --include \"../../packages/shared/dist/**/*.js\" src/server.ts",
-    "dev:worker": "tsx watch --clear-screen=false --include \"../../packages/shared/dist/**/*.js\" src/worker.ts",
+    "dev": "node --watch-path=src --watch-path=../../packages/shared/dist --watch-preserve-output --import tsx src/server.ts",
+    "dev:worker": "node --watch-path=src --watch-path=../../packages/shared/dist --watch-preserve-output --import tsx src/worker.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
     "start:worker": "node dist/worker.js",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:status": "prisma migrate status"
   },
   "dependencies": {
     "@codeatlas/shared": "0.1.0",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "cors": "^2.8.6",
     "express": "^5.3.0",
+    "helmet": "^8.3.0",
+    "ioredis": "^6.1.1",
     "pino": "^10.4.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^24.19.4",
     "@types/supertest": "^7.2.1",
     "pino-pretty": "^13.2.0",
+    "prisma": "7.10.1",
     "supertest": "^7.3.2",
     "tsx": "^4.23.15",
     "vitest": "^5.1.2"

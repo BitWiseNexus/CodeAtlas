@@ -1,51 +1,54 @@
-import { render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiClientError } from '../lib/api/client';
+import { fetchHealth } from '../lib/api/health';
+import { renderWithQueryClient } from '../test/render';
 import { HomePage } from './HomePage';
 
-function stubFetch(implementation: () => Promise<Response>) {
-  const fetchMock = vi.fn(implementation);
-  vi.stubGlobal('fetch', fetchMock);
-  return fetchMock;
-}
+vi.mock('../lib/api/health');
 
-afterEach(() => {
-  vi.unstubAllGlobals();
+const fetchHealthMock = vi.mocked(fetchHealth);
+
+beforeEach(() => {
+  fetchHealthMock.mockReset();
 });
 
 describe('HomePage', () => {
-  it('shows the API version when the health check succeeds', async () => {
-    const fetchMock = stubFetch(() =>
-      Promise.resolve(Response.json({ data: { status: 'ok', version: '1.2.3' } })),
-    );
+  it('shows a checking state, then the API version when the health check succeeds', async () => {
+    fetchHealthMock.mockResolvedValue({ status: 'ok', version: '1.2.3' });
 
-    render(<HomePage />);
+    renderWithQueryClient(<HomePage />);
 
     expect(screen.getByRole('heading', { name: 'CodeAtlas' })).toBeInTheDocument();
+    expect(screen.getByText('Checking API…')).toBeInTheDocument();
     expect(await screen.findByText('API online · v1.2.3')).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith('/api/v1/health', expect.anything());
   });
 
-  it('shows an alert when the API cannot be reached', async () => {
-    stubFetch(() => Promise.reject(new TypeError('Failed to fetch')));
+  it('shows a readable error when the API is down', async () => {
+    fetchHealthMock.mockRejectedValue(
+      new ApiClientError(
+        'NETWORK_ERROR',
+        'Cannot reach the CodeAtlas API. Check that it is running, then try again.',
+      ),
+    );
 
-    render(<HomePage />);
+    renderWithQueryClient(<HomePage />);
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('API unreachable');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('The API is not responding');
+    expect(alert).toHaveTextContent('Cannot reach the CodeAtlas API');
+    expect(screen.queryByText(/API online/)).not.toBeInTheDocument();
   });
 
-  it('shows an alert when the API returns an unexpected body', async () => {
-    stubFetch(() => Promise.resolve(Response.json({ unexpected: true })));
+  it('checks again when "Try again" is clicked and recovers once the API is back', async () => {
+    fetchHealthMock.mockRejectedValueOnce(new ApiClientError('NETWORK_ERROR', 'Cannot reach it.'));
+    fetchHealthMock.mockResolvedValueOnce({ status: 'ok', version: '2.0.0' });
 
-    render(<HomePage />);
+    renderWithQueryClient(<HomePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('API unreachable');
-  });
-
-  it('shows an alert when the API responds with an error status', async () => {
-    stubFetch(() => Promise.resolve(new Response('Bad Gateway', { status: 502 })));
-
-    render(<HomePage />);
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('API unreachable');
+    expect(await screen.findByText('API online · v2.0.0')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(fetchHealthMock).toHaveBeenCalledTimes(2);
   });
 });

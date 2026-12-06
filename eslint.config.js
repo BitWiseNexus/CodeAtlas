@@ -7,7 +7,14 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-  globalIgnores(['**/node_modules/**', '**/dist/**', '**/coverage/**', 'docs/**']),
+  globalIgnores([
+    '**/node_modules/**',
+    '**/dist/**',
+    '**/coverage/**',
+    'docs/**',
+    // Generated Prisma client.
+    'apps/api/src/generated/**',
+  ]),
 
   js.configs.recommended,
   tseslint.configs.recommendedTypeChecked,

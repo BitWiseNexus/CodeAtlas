@@ -7,6 +7,8 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   WEB_ORIGIN: z.url({ protocol: /^https?$/ }),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
+  REDIS_URL: z.url({ protocol: /^rediss?$/ }),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -31,6 +33,9 @@ export class EnvValidationError extends Error {
 /**
  * Validates a set of environment variables. Pure: reads nothing from the process,
  * so it can be tested with plain objects.
+ *
+ * Error messages name the variable and the problem but never echo the value,
+ * because connection strings contain credentials.
  */
 export function parseEnv(source: Record<string, string | undefined>): Env {
   // A line such as `LOG_LEVEL=` in .env yields an empty string; treat it as unset.
