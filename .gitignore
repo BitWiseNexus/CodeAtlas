@@ -1,0 +1,28 @@
+# Local-only project documentation and agent instructions (kept off GitHub)
+docs/
+AGENTS.md
+CLAUDE.md
+
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Environment files (never commit real values)
+.env
+.env.*
+!.env.example
+
+# Test and coverage output
+coverage/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# OS and editor files
+.DS_Store
+Thumbs.db

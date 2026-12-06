@@ -1,0 +1,40 @@
+{
+  "name": "codeatlas",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI-powered GitHub repository intelligence",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:shared": "npm run build -w @codeatlas/shared",
+    "predev": "npm run build:shared",
+    "dev": "concurrently --names shared,api,worker,web --prefix-colors gray,cyan,magenta,green \"npm run dev -w @codeatlas/shared\" \"npm run dev -w @codeatlas/api\" \"npm run dev:worker -w @codeatlas/api\" \"npm run dev -w @codeatlas/web\"",
+    "build": "npm run build --workspaces --if-present",
+    "prelint": "npm run build:shared",
+    "lint": "eslint .",
+    "pretypecheck": "npm run build:shared",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "pretest": "npm run build:shared",
+    "test": "npm run test --workspaces --if-present",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "concurrently": "^10.1.0",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.1.9",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.8",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.2",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0"
+  }
+}
