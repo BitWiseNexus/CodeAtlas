@@ -1,7 +1,7 @@
+import { healthResponseSchema } from '@codeatlas/shared';
 import { AxiosError, AxiosHeaders, type AxiosAdapter, type AxiosResponse } from 'axios';
 import { describe, expect, it } from 'vitest';
-import { ApiClientError, apiClient, toApiClientError } from './client';
-import { fetchHealth } from './health';
+import { ApiClientError, apiClient, parseResponse, toApiClientError } from './client';
 
 /** Builds an Axios adapter that answers every request with the given status and body. */
 function respondWith(
@@ -162,25 +162,24 @@ describe('toApiClientError', () => {
   });
 });
 
-describe('fetchHealth', () => {
-  it('returns the health payload from a valid response', async () => {
-    const original = apiClient.defaults.adapter;
-    apiClient.defaults.adapter = respondWith(200, { data: { status: 'ok', version: '0.1.0' } });
-    try {
-      await expect(fetchHealth()).resolves.toEqual({ status: 'ok', version: '0.1.0' });
-    } finally {
-      apiClient.defaults.adapter = original;
-    }
+describe('parseResponse', () => {
+  it('returns the typed body of a response that matches the contract', () => {
+    const response = { status: 200, data: { data: { status: 'ok', version: '0.1.0' } } };
+
+    expect(parseResponse(healthResponseSchema, response)).toEqual({
+      data: { status: 'ok', version: '0.1.0' },
+    });
   });
 
-  it('rejects a 200 response whose body does not match the contract', async () => {
-    const original = apiClient.defaults.adapter;
-    apiClient.defaults.adapter = respondWith(200, { unexpected: true });
+  it('rejects a 200 response whose body does not match the contract', () => {
+    let caught: unknown;
     try {
-      const error = await rejection(fetchHealth());
-      expect(error.code).toBe('UNEXPECTED_RESPONSE');
-    } finally {
-      apiClient.defaults.adapter = original;
+      parseResponse(healthResponseSchema, { status: 200, data: { unexpected: true } });
+    } catch (error) {
+      caught = error;
     }
+
+    expect(caught).toBeInstanceOf(ApiClientError);
+    expect(caught).toMatchObject({ code: 'UNEXPECTED_RESPONSE', status: 200 });
   });
 });

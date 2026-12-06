@@ -6,12 +6,19 @@ import type { Db, DbClient } from '../../lib/db.js';
 import { githubUnavailable } from '../../lib/errors.js';
 import type { Logger } from '../../lib/logger.js';
 import type { Redis } from '../../lib/redis.js';
+import { createGithubApi, type GithubApi, type GithubInstallationInfo } from './api.js';
+import { createAppAuth } from './appAuth.js';
 import { saveCredentials, sealGrant, type SealedCredentials } from './credentials.js';
+import { createInstallationClientFactory } from './installationClient.js';
+import { findInstallation, recordInstallations, type InstallationRecord } from './installations.js';
 import { createOAuthClient } from './oauth.js';
 import { createOctokit, createUserClientFactory } from './userClient.js';
 
+export { InstallationNotFoundError } from './appAuth.js';
 export { OAuthRejectedError } from './oauth.js';
+export type { GithubApi, GithubInstallationInfo, GithubRepositoryInfo } from './api.js';
 export type { SealedCredentials } from './credentials.js';
+export type { InstallationRecord } from './installations.js';
 
 /** The parts of a GitHub account CodeAtlas keeps. Email is deliberately not requested. */
 export interface GithubProfile {
@@ -56,10 +63,31 @@ export interface GithubModule {
   saveCredentials(db: DbClient, userId: string, credentials: SealedCredentials): Promise<void>;
   /** An Octokit client acting as the user, with the token refreshed if needed. */
   getUserOctokit(userId: string): Promise<Octokit>;
+  /**
+   * An Octokit client acting as an installation of the app, for reading repository data.
+   * Takes GitHub's numeric installation ID.
+   */
+  getInstallationOctokit(installationId: bigint): Promise<Octokit>;
+  /** GitHub calls made as a user, validated and with failures mapped to API errors. */
+  readonly api: GithubApi;
+  /** The GitHub page that installs the app on an account or on more repositories. */
+  readonly installUrl: string;
+  /** Stores installations GitHub reported; returns CodeAtlas IDs by GitHub installation ID. */
+  recordInstallations(
+    installations: readonly GithubInstallationInfo[],
+  ): Promise<Map<bigint, string>>;
+  /** Looks an installation up by its CodeAtlas ID. */
+  findInstallation(id: string): Promise<InstallationRecord | null>;
 }
 
 export interface GithubDependencies {
-  env: Pick<Env, 'GITHUB_APP_CLIENT_ID' | 'GITHUB_APP_CLIENT_SECRET'>;
+  env: Pick<
+    Env,
+    | 'GITHUB_APP_CLIENT_ID'
+    | 'GITHUB_APP_CLIENT_SECRET'
+    | 'GITHUB_APP_SLUG'
+    | 'GITHUB_APP_PRIVATE_KEY'
+  >;
   db: Db;
   redis: Redis;
   logger: Logger;
@@ -78,6 +106,24 @@ export function createGithubModule(deps: GithubDependencies): GithubModule {
   const oauth = createOAuthClient({
     clientId: env.GITHUB_APP_CLIENT_ID,
     clientSecret: env.GITHUB_APP_CLIENT_SECRET,
+    fetch: deps.fetch,
+  });
+
+  const getUserOctokit = createUserClientFactory({
+    db,
+    redis,
+    logger,
+    cipher,
+    oauth,
+    fetch: deps.fetch,
+  });
+
+  const appAuth = createAppAuth({
+    clientId: env.GITHUB_APP_CLIENT_ID,
+    privateKeyBase64: env.GITHUB_APP_PRIVATE_KEY,
+    redis,
+    cipher,
+    logger,
     fetch: deps.fetch,
   });
 
@@ -116,13 +162,19 @@ export function createGithubModule(deps: GithubDependencies): GithubModule {
 
     saveCredentials,
 
-    getUserOctokit: createUserClientFactory({
-      db,
-      redis,
+    getUserOctokit,
+
+    getInstallationOctokit: createInstallationClientFactory({
+      appAuth,
       logger,
-      cipher,
-      oauth,
       fetch: deps.fetch,
     }),
+
+    api: createGithubApi({ getUserOctokit, logger }),
+
+    installUrl: `https://github.com/apps/${env.GITHUB_APP_SLUG}/installations/new`,
+
+    recordInstallations: (installations) => recordInstallations(db, installations),
+    findInstallation: (id) => findInstallation(db, id),
   };
 }

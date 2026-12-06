@@ -27,6 +27,7 @@ model User {
   lastLoginAt  DateTime? @map("last_login_at") @db.Timestamptz(3)
 
   githubCredential GithubCredential?
+  repositories     Repository[]
 
   @@map("users")
 }
@@ -48,4 +49,84 @@ model GithubCredential {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("github_credentials")
+}
+
+/// A GitHub App installation seen through the API (or, later, webhooks). Which users may use
+/// it is asked of GitHub each time, never stored.
+model GithubInstallation {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  /// GitHub's numeric installation ID.
+  installationId      BigInt    @unique @map("installation_id")
+  accountLogin        String    @map("account_login")
+  /// `User` or `Organization`, as reported by GitHub.
+  accountType         String    @map("account_type")
+  accountGithubId     BigInt    @map("account_github_id")
+  /// `all` or `selected`.
+  repositorySelection String    @map("repository_selection")
+  suspendedAt         DateTime? @map("suspended_at") @db.Timestamptz(3)
+  /// Set when GitHub reports the installation as removed (webhooks, Phase 11).
+  deletedAt           DateTime? @map("deleted_at") @db.Timestamptz(3)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  repositories Repository[]
+
+  @@map("github_installations")
+}
+
+enum RepositoryStatus {
+  pending
+  indexing
+  ready
+  failed
+  access_revoked
+  deleting
+
+  @@map("repository_status")
+}
+
+/// A repository connected by one user. The same GitHub repository connected by two users is
+/// two rows with separate indexes.
+model Repository {
+  id                  String           @id @default(uuid(7)) @db.Uuid
+  userId              String           @map("user_id") @db.Uuid
+  /// Null for public repositories connected by URL.
+  installationId      String?          @map("installation_id") @db.Uuid
+  githubRepoId        BigInt           @map("github_repo_id")
+  owner               String
+  name                String
+  fullName            String           @map("full_name")
+  isPrivate           Boolean          @map("is_private")
+  defaultBranch       String           @map("default_branch")
+  trackedBranch       String           @map("tracked_branch")
+  description         String?
+  primaryLanguage     String?          @map("primary_language")
+  htmlUrl             String?          @map("html_url")
+  status              RepositoryStatus @default(pending)
+  /// Commit the current index reflects.
+  indexedCommitSha    String?          @map("indexed_commit_sha")
+  /// Newest commit seen while a run was active.
+  pendingHeadSha      String?          @map("pending_head_sha")
+  lastIndexedAt       DateTime?        @map("last_indexed_at") @db.Timestamptz(3)
+  /// Fixed for the life of the index.
+  embeddingModel      String?          @map("embedding_model")
+  embeddingDimensions Int?             @map("embedding_dimensions")
+  chunkerVersion      Int              @default(1) @map("chunker_version")
+  fileCount           Int              @default(0) @map("file_count")
+  symbolCount         Int              @default(0) @map("symbol_count")
+  chunkCount          Int              @default(0) @map("chunk_count")
+  /// When the user acknowledged that the code may be sent to the AI provider.
+  aiProcessingAckAt   DateTime?        @map("ai_processing_ack_at") @db.Timestamptz(3)
+  /// Last time GitHub confirmed the user can read the repository.
+  accessCheckedAt     DateTime?        @map("access_checked_at") @db.Timestamptz(3)
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user         User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  installation GithubInstallation? @relation(fields: [installationId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, githubRepoId])
+  @@index([githubRepoId])
+  @@index([installationId])
+  @@map("repositories")
 }

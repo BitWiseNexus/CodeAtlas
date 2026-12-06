@@ -47,4 +47,51 @@ describe('ErrorMessage', () => {
 
     expect(onRetry).toHaveBeenCalledOnce();
   });
+
+  it('shows what was wrong with a rejected request instead of the general message', () => {
+    const error = new ApiClientError('VALIDATION_ERROR', 'Request validation failed', {
+      status: 400,
+      details: [
+        { path: 'body.trackedBranch', message: 'No such branch in this repository' },
+        { path: 'body.url', message: 'This repository is private.' },
+      ],
+    });
+
+    render(<ErrorMessage error={error} />);
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('No such branch in this repository');
+    expect(alert).toHaveTextContent('This repository is private.');
+    expect(alert).not.toHaveTextContent('Request validation failed');
+  });
+
+  it('falls back to the general message when a rejected request carries no usable details', () => {
+    const error = new ApiClientError('VALIDATION_ERROR', 'Request body could not be parsed', {
+      status: 400,
+      details: { unexpected: 'shape' },
+    });
+
+    render(<ErrorMessage error={error} />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Request body could not be parsed');
+  });
+
+  it('offers to sign in again, returning to the current page, when GitHub access has lapsed', () => {
+    window.history.replaceState(null, '', '/repos?tab=all');
+    const error = new ApiClientError(
+      'GITHUB_REAUTH_REQUIRED',
+      'Your GitHub authorization has expired. Sign in again to continue.',
+      { status: 401 },
+    );
+
+    render(<ErrorMessage error={error} onRetry={vi.fn()} />);
+
+    expect(screen.getByRole('link', { name: 'Sign in again' })).toHaveAttribute(
+      'href',
+      '/api/v1/auth/github/login?returnTo=%2Frepos%3Ftab%3Dall',
+    );
+    // Retrying cannot help until the user has signed in again.
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    window.history.replaceState(null, '', '/');
+  });
 });

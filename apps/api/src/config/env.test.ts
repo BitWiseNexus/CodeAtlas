@@ -1,5 +1,15 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { EnvValidationError, parseEnv } from './env.js';
+
+const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
+
+function base64(text: string | Buffer): string {
+  return Buffer.from(text).toString('base64');
+}
+
+/** The key file as GitHub issues it. */
+const PKCS1_KEY = base64(rsa.privateKey.export({ type: 'pkcs1', format: 'pem' }));
 
 const validEnv = {
   WEB_ORIGIN: 'http://localhost:5173',
@@ -7,6 +17,8 @@ const validEnv = {
   REDIS_URL: 'redis://localhost:6380',
   GITHUB_APP_CLIENT_ID: 'Iv23liExampleClientId',
   GITHUB_APP_CLIENT_SECRET: 'example-client-secret',
+  GITHUB_APP_SLUG: 'codeatlas-local',
+  GITHUB_APP_PRIVATE_KEY: PKCS1_KEY,
   TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
 };
 
@@ -52,6 +64,8 @@ describe('parseEnv', () => {
     expect(message).toMatch(/REDIS_URL/);
     expect(message).toMatch(/GITHUB_APP_CLIENT_ID/);
     expect(message).toMatch(/GITHUB_APP_CLIENT_SECRET/);
+    expect(message).toMatch(/GITHUB_APP_SLUG/);
+    expect(message).toMatch(/GITHUB_APP_PRIVATE_KEY/);
     expect(message).toMatch(/TOKEN_ENCRYPTION_KEY/);
     expect(message).toMatch(/\.env\.example/);
   });
@@ -117,4 +131,45 @@ describe('parseEnv', () => {
     expect(message).toMatch(/TOKEN_ENCRYPTION_KEY: must be 32 random bytes encoded as base64/);
     expect(message).not.toContain(key);
   });
+
+  it('accepts the app private key in PKCS#8 form as well', () => {
+    const pkcs8 = base64(rsa.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+
+    expect(parseEnv({ ...validEnv, GITHUB_APP_PRIVATE_KEY: pkcs8 }).GITHUB_APP_PRIVATE_KEY).toBe(
+      pkcs8,
+    );
+  });
+
+  it.each([
+    [
+      'the PEM text itself, not base64',
+      () => rsa.privateKey.export({ type: 'pkcs1', format: 'pem' }).toString(),
+    ],
+    ['a public key', () => base64(rsa.publicKey.export({ type: 'spki', format: 'pem' }))],
+    [
+      'a key of another kind',
+      () =>
+        base64(
+          generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({
+            type: 'pkcs8',
+            format: 'pem',
+          }),
+        ),
+    ],
+    ['base64 of something else', () => base64('-----BEGIN RSA PRIVATE KEY-----\nnot a key\n')],
+    ['plain text', () => 'my-private-key'],
+  ])('rejects an app private key that is %s without echoing it', (_label, makeKey) => {
+    const key = makeKey();
+    const message = issuesOf({ ...validEnv, GITHUB_APP_PRIVATE_KEY: key });
+
+    expect(message).toMatch(/GITHUB_APP_PRIVATE_KEY: must be the GitHub App private key/);
+    expect(message).not.toContain(key.slice(0, 40));
+  });
+
+  it.each(['has spaces', 'ends-with-dash-', 'https://github.com/apps/codeatlas', 'under_score'])(
+    'rejects the app slug %j',
+    (slug) => {
+      expect(issuesOf({ ...validEnv, GITHUB_APP_SLUG: slug })).toMatch(/GITHUB_APP_SLUG/);
+    },
+  );
 });

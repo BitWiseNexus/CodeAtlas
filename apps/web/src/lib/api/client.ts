@@ -79,6 +79,30 @@ export function toApiClientError(error: unknown): ApiClientError {
   );
 }
 
+/** Anything with Zod's `safeParse`; typed structurally so this file needs no schema library. */
+interface ResponseSchema<T> {
+  safeParse(data: unknown): { success: true; data: T } | { success: false };
+}
+
+/**
+ * Checks a successful response against the schema both apps share and returns the typed
+ * body. A mismatch means the web app and the API are out of step.
+ */
+export function parseResponse<T>(
+  schema: ResponseSchema<T>,
+  response: { data: unknown; status: number },
+): T {
+  const parsed = schema.safeParse(response.data);
+  if (!parsed.success) {
+    throw new ApiClientError(
+      'UNEXPECTED_RESPONSE',
+      'The API returned an unexpected response. The web app and API may be out of sync.',
+      { status: response.status },
+    );
+  }
+  return parsed.data;
+}
+
 /**
  * Axios instance for every call to the CodeAtlas API.
  *

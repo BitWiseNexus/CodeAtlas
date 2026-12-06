@@ -28,6 +28,20 @@ export function notFound(message = 'Resource not found'): AppError {
   return new AppError('NOT_FOUND', 404, message);
 }
 
+/** The request is valid but clashes with what already exists. */
+export function conflict(message: string): AppError {
+  return new AppError('CONFLICT', 409, message);
+}
+
+/** GitHub no longer grants access to the repository; only viewing and removing it are allowed. */
+export function repositoryAccessRevoked(): AppError {
+  return new AppError(
+    'REPOSITORY_ACCESS_REVOKED',
+    403,
+    'Access to this repository was removed on GitHub.',
+  );
+}
+
 export function validationError(issues: readonly ValidationIssue[]): AppError {
   return new AppError('VALIDATION_ERROR', 400, 'Request validation failed', { details: issues });
 }

@@ -43,12 +43,27 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Builds an Octokit client. Its warnings go to the application log instead of the console. */
+/** No single GitHub API request may take longer than this. */
+const REQUEST_TIMEOUT_MS = 10_000;
+
+/** Wraps `fetch` so every request is abandoned after `REQUEST_TIMEOUT_MS`. */
+function withTimeout(fetchImpl: typeof fetch): typeof fetch {
+  return (input, init) => {
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    return fetchImpl(input, { ...init, signal });
+  };
+}
+
+/**
+ * Builds an Octokit client for a user or installation token. Requests time out, and the
+ * client's warnings go to the application log instead of the console.
+ */
 export function createOctokit(token: string, fetchImpl: typeof fetch, logger: Logger): Octokit {
   return new Octokit({
     auth: token,
     userAgent: 'codeatlas',
-    request: { fetch: fetchImpl },
+    request: { fetch: withTimeout(fetchImpl) },
     log: {
       debug: () => undefined,
       info: () => undefined,

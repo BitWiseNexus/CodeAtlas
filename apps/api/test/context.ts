@@ -8,7 +8,12 @@ import type { Logger } from '../src/lib/logger.js';
 import { createRedis, waitForRedis, type Redis } from '../src/lib/redis.js';
 import { errorHandler, notFoundHandler } from '../src/middleware/error.js';
 import { requestId } from '../src/middleware/requestId.js';
-import { FAKE_CLIENT_ID, FAKE_CLIENT_SECRET } from './fakeGithub.js';
+import {
+  FAKE_APP_PRIVATE_KEY,
+  FAKE_APP_SLUG,
+  FAKE_CLIENT_ID,
+  FAKE_CLIENT_SECRET,
+} from './fakeGithub.js';
 
 /** A fixed, obviously fake AES-256 key for tests (32 bytes of 0x2a). */
 export const TEST_ENCRYPTION_KEY = Buffer.alloc(32, 0x2a).toString('base64');
@@ -39,6 +44,8 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
     REDIS_URL: inject('redisUrl'),
     GITHUB_APP_CLIENT_ID: FAKE_CLIENT_ID,
     GITHUB_APP_CLIENT_SECRET: FAKE_CLIENT_SECRET,
+    GITHUB_APP_SLUG: FAKE_APP_SLUG,
+    GITHUB_APP_PRIVATE_KEY: FAKE_APP_PRIVATE_KEY,
     TOKEN_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY,
     ...overrides,
   });

@@ -1,7 +1,19 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, verify } from 'node:crypto';
 
 export const FAKE_CLIENT_ID = 'Iv23liFakeClientId';
 export const FAKE_CLIENT_SECRET = 'fake-client-secret-0123456789abcdef';
+export const FAKE_APP_SLUG = 'codeatlas-test';
+
+/** Generated per test process; the fake checks app JWTs against the public half. */
+const appKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+
+/**
+ * The app's private key the way it is configured: the PEM file GitHub lets you download
+ * (PKCS#1, "BEGIN RSA PRIVATE KEY"), base64-encoded.
+ */
+export const FAKE_APP_PRIVATE_KEY = Buffer.from(
+  appKeys.privateKey.export({ type: 'pkcs1', format: 'pem' }),
+).toString('base64');
 
 export interface FakeGithubUser {
   id: number;
@@ -17,36 +29,123 @@ export const OCTOCAT: FakeGithubUser = {
   avatar_url: 'https://avatars.githubusercontent.com/u/583231?v=4',
 };
 
+export const HUBOT: FakeGithubUser = {
+  id: 480_938,
+  login: 'hubot',
+  name: null,
+  avatar_url: 'https://avatars.githubusercontent.com/u/480938?v=4',
+};
+
+export interface FakeRepository {
+  id: number;
+  name: string;
+  full_name: string;
+  owner: { login: string };
+  private: boolean;
+  description: string | null;
+  default_branch: string;
+  language: string | null;
+  html_url: string;
+  /** Not part of GitHub's answer; used by the branch endpoint. */
+  branches: string[];
+}
+
+export interface FakeInstallation {
+  id: number;
+  account: { login: string; id: number; type: string };
+  repository_selection: 'all' | 'selected';
+  suspended_at: string | null;
+  html_url: string;
+  app_slug: string;
+}
+
 interface PendingCode {
   user: FakeGithubUser;
   codeChallenge: string;
   redirectUri: string;
 }
 
-function json(status: number, body: unknown): Response {
+type Failure = 'network' | 'server-error' | 'rate-limit' | null;
+
+function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8' },
+    headers: { 'content-type': 'application/json; charset=utf-8', ...headers },
   });
 }
 
+function notFound(): Response {
+  return json(404, { message: 'Not Found' });
+}
+
+function badCredentials(): Response {
+  return json(401, { message: 'Bad credentials' });
+}
+
+/** The repository as GitHub would serialize it (without the fake's own bookkeeping). */
+function publicFields(repository: FakeRepository) {
+  return {
+    id: repository.id,
+    name: repository.name,
+    full_name: repository.full_name,
+    owner: repository.owner,
+    private: repository.private,
+    description: repository.description,
+    default_branch: repository.default_branch,
+    language: repository.language,
+    html_url: repository.html_url,
+  };
+}
+
+function paginate<T>(items: readonly T[], url: URL): T[] {
+  const perPage = Math.min(Number(url.searchParams.get('per_page') ?? '30'), 100);
+  const page = Number(url.searchParams.get('page') ?? '1');
+  return items.slice((page - 1) * perPage, page * perPage);
+}
+
 /**
- * An in-memory stand-in for the parts of GitHub the sign-in flow talks to: the OAuth token
- * endpoint (code exchange with PKCE, single-use refresh tokens) and `GET /user`.
+ * An in-memory stand-in for the parts of GitHub that CodeAtlas talks to: the OAuth token
+ * endpoint (code exchange with PKCE, single-use refresh tokens), `GET /user`, the
+ * installation and repository listings a user token can read, repository and branch
+ * lookups, and installation access tokens issued against an app JWT.
  *
  * It enforces what GitHub enforces, so a flow that passes here would not be rejected by
- * the real service for a reason these tests could have caught.
+ * the real service for a reason these tests could have caught. In particular a user token
+ * sees a private repository only when the user has access to it **and** the app is
+ * installed on it, and the installation lists show only what the user can reach.
  */
 export function createFakeGithub() {
   const codes = new Map<string, PendingCode>();
   const accessTokens = new Map<string, FakeGithubUser>();
   const refreshTokens = new Map<string, FakeGithubUser>();
-  let failure: 'network' | 'server-error' | null = null;
-  let tokenDelayMs = 0;
+  const installationTokens = new Map<string, number>();
 
-  const calls = { exchange: 0, refresh: 0, user: 0 };
+  const repositories = new Map<number, FakeRepository>();
+  const installations = new Map<number, FakeInstallation>();
+  /** Installation ID → IDs of the repositories it covers. */
+  const installed = new Map<number, Set<number>>();
+  /** User ID → IDs of repositories the user has explicit access to. */
+  const grants = new Map<number, Set<number>>();
+
+  let failure: Failure = null;
+  let tokenDelayMs = 0;
+  let nextRepositoryId = 1_296_269;
+  let nextInstallationId = 60_000_001;
+
+  const calls = {
+    exchange: 0,
+    refresh: 0,
+    user: 0,
+    installations: 0,
+    installationRepositories: 0,
+    repository: 0,
+    branch: 0,
+    installationToken: 0,
+  };
   /** Every token ever issued, so tests can assert none of them leaked. */
   const issuedTokens: string[] = [];
+  /** Claims of every app JWT that passed verification. */
+  const appJwts: { iss: string; iat: number; exp: number }[] = [];
 
   function issue(user: FakeGithubUser) {
     const accessToken = `ghu_${randomBytes(18).toString('hex')}`;
@@ -113,14 +212,182 @@ export function createFakeGithub() {
     return json(200, issue(pending.user));
   }
 
-  function handleUser(request: Request): Response {
-    calls.user += 1;
-    const authorization = request.headers.get('authorization') ?? '';
-    const user = accessTokens.get(authorization.replace(/^(token|bearer)\s+/i, ''));
-    if (!user) {
-      return json(401, { message: 'Bad credentials' });
+  function bearer(request: Request): string {
+    return (request.headers.get('authorization') ?? '').replace(/^(token|bearer)\s+/i, '');
+  }
+
+  function hasExplicitAccess(user: FakeGithubUser, repository: FakeRepository): boolean {
+    return (
+      repository.owner.login === user.login || (grants.get(user.id)?.has(repository.id) ?? false)
+    );
+  }
+
+  function isInstalledOn(repository: FakeRepository): boolean {
+    return [...installed.values()].some((ids) => ids.has(repository.id));
+  }
+
+  /** What a GitHub App user token may read: public, or accessible to the user and the app. */
+  function userCanRead(user: FakeGithubUser, repository: FakeRepository): boolean {
+    return (
+      !repository.private || (hasExplicitAccess(user, repository) && isInstalledOn(repository))
+    );
+  }
+
+  function repositoriesOf(installationId: number): FakeRepository[] {
+    return [...(installed.get(installationId) ?? [])]
+      .map((id) => repositories.get(id))
+      .filter((repository) => repository !== undefined);
+  }
+
+  function installationRepositoriesFor(
+    user: FakeGithubUser,
+    installationId: number,
+  ): FakeRepository[] {
+    return repositoriesOf(installationId).filter((repository) =>
+      hasExplicitAccess(user, repository),
+    );
+  }
+
+  /** Checks an app JWT the way GitHub does: RS256, signed by the app, issued by it, short-lived. */
+  function verifyAppJwt(token: string): boolean {
+    const [header, payload, signature] = token.split('.');
+    if (header === undefined || payload === undefined || signature === undefined) {
+      return false;
     }
-    return json(200, user);
+    try {
+      const { alg } = JSON.parse(Buffer.from(header, 'base64url').toString()) as { alg?: string };
+      const claims = JSON.parse(Buffer.from(payload, 'base64url').toString()) as {
+        iss?: unknown;
+        iat?: unknown;
+        exp?: unknown;
+      };
+      const now = Math.floor(Date.now() / 1000);
+      const valid =
+        alg === 'RS256' &&
+        verify(
+          'RSA-SHA256',
+          Buffer.from(`${header}.${payload}`),
+          appKeys.publicKey,
+          Buffer.from(signature, 'base64url'),
+        ) &&
+        claims.iss === FAKE_CLIENT_ID &&
+        typeof claims.iat === 'number' &&
+        typeof claims.exp === 'number' &&
+        claims.iat <= now &&
+        claims.exp > now &&
+        claims.exp <= now + 600;
+      if (valid) {
+        appJwts.push({ iss: FAKE_CLIENT_ID, iat: claims.iat as number, exp: claims.exp as number });
+      }
+      return valid;
+    } catch {
+      return false;
+    }
+  }
+
+  function handleApi(request: Request, url: URL): Response {
+    const path = url.pathname;
+    const token = bearer(request);
+    const method = request.method;
+
+    const mint = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path);
+    if (mint && method === 'POST') {
+      calls.installationToken += 1;
+      if (!verifyAppJwt(token)) {
+        return json(401, { message: 'A JSON web token could not be decoded' });
+      }
+      const installationId = Number(mint[1]);
+      if (!installations.has(installationId)) {
+        return notFound();
+      }
+      // Longer than the classic 40 characters, like GitHub's newer token format.
+      const issued = `ghs_${randomBytes(60).toString('hex')}`;
+      installationTokens.set(issued, installationId);
+      issuedTokens.push(issued);
+      return json(201, {
+        token: issued,
+        expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        permissions: { contents: 'read', metadata: 'read', pull_requests: 'read' },
+        repository_selection: installations.get(installationId)?.repository_selection,
+      });
+    }
+
+    if (path === '/installation/repositories' && method === 'GET') {
+      const installationId = installationTokens.get(token);
+      if (installationId === undefined || !installations.has(installationId)) {
+        return badCredentials();
+      }
+      const all = repositoriesOf(installationId);
+      return json(200, {
+        total_count: all.length,
+        repositories: paginate(all, url).map(publicFields),
+      });
+    }
+
+    // Everything below is called with a user token.
+    const user = accessTokens.get(token);
+
+    if (path === '/user' && method === 'GET') {
+      calls.user += 1;
+      return user ? json(200, user) : badCredentials();
+    }
+
+    if (path === '/user/installations' && method === 'GET') {
+      calls.installations += 1;
+      if (!user) {
+        return badCredentials();
+      }
+      const visible = [...installations.values()].filter(
+        (installation) => installationRepositoriesFor(user, installation.id).length > 0,
+      );
+      return json(200, { total_count: visible.length, installations: paginate(visible, url) });
+    }
+
+    const listing = /^\/user\/installations\/(\d+)\/repositories$/.exec(path);
+    if (listing && method === 'GET') {
+      calls.installationRepositories += 1;
+      if (!user) {
+        return badCredentials();
+      }
+      const installationId = Number(listing[1]);
+      const visible = installationRepositoriesFor(user, installationId);
+      if (!installations.has(installationId) || visible.length === 0) {
+        return notFound();
+      }
+      return json(200, {
+        total_count: visible.length,
+        repository_selection: installations.get(installationId)?.repository_selection,
+        repositories: paginate(visible, url).map(publicFields),
+      });
+    }
+
+    const repo = /^\/repos\/([^/]+)\/([^/]+)(?:\/branches\/(.+))?$/.exec(path);
+    if (repo && method === 'GET') {
+      const [, owner, name, branch] = repo;
+      if (branch === undefined) {
+        calls.repository += 1;
+      } else {
+        calls.branch += 1;
+      }
+      if (!user) {
+        return badCredentials();
+      }
+      const fullName = `${owner ?? ''}/${name ?? ''}`.toLowerCase();
+      const repository = [...repositories.values()].find(
+        (candidate) => candidate.full_name.toLowerCase() === fullName,
+      );
+      if (!repository || !userCanRead(user, repository)) {
+        return notFound();
+      }
+      if (branch === undefined) {
+        return json(200, publicFields(repository));
+      }
+      return repository.branches.includes(decodeURIComponent(branch))
+        ? json(200, { name: decodeURIComponent(branch), protected: false })
+        : json(404, { message: 'Branch not found' });
+    }
+
+    return json(404, { message: `Not Found (fake GitHub has no ${method} ${url.href})` });
   }
 
   const fakeFetch: typeof fetch = async (input, init) => {
@@ -130,6 +397,13 @@ export function createFakeGithub() {
     if (failure === 'server-error') {
       return new Response('<html>Unicorn!</html>', { status: 503 });
     }
+    if (failure === 'rate-limit') {
+      return json(
+        403,
+        { message: 'API rate limit exceeded' },
+        { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1893456000' },
+      );
+    }
 
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -137,8 +411,8 @@ export function createFakeGithub() {
     if (url.href === 'https://github.com/login/oauth/access_token' && request.method === 'POST') {
       return handleToken(init);
     }
-    if (url.href === 'https://api.github.com/user' && request.method === 'GET') {
-      return handleUser(request);
+    if (url.origin === 'https://api.github.com') {
+      return handleApi(request, url);
     }
     return json(404, { message: `Not Found (fake GitHub has no ${request.method} ${url.href})` });
   };
@@ -147,6 +421,7 @@ export function createFakeGithub() {
     fetch: fakeFetch,
     calls,
     issuedTokens,
+    appJwts,
 
     /**
      * Plays the user approving the app on GitHub's authorization page. Takes the URL the
@@ -174,8 +449,94 @@ export function createFakeGithub() {
       return { code, state: params.get('state') ?? '' };
     },
 
+    /** Creates a repository on GitHub. Its owner has access to it; nobody else does. */
+    addRepository(input: {
+      owner: string;
+      name: string;
+      private?: boolean;
+      description?: string | null;
+      defaultBranch?: string;
+      language?: string | null;
+      branches?: string[];
+    }): FakeRepository {
+      const defaultBranch = input.defaultBranch ?? 'main';
+      const repository: FakeRepository = {
+        id: nextRepositoryId++,
+        name: input.name,
+        full_name: `${input.owner}/${input.name}`,
+        owner: { login: input.owner },
+        private: input.private ?? false,
+        description: input.description ?? null,
+        default_branch: defaultBranch,
+        language: input.language === undefined ? 'TypeScript' : input.language,
+        html_url: `https://github.com/${input.owner}/${input.name}`,
+        branches: [...new Set([defaultBranch, ...(input.branches ?? [])])],
+      };
+      repositories.set(repository.id, repository);
+      return repository;
+    },
+
+    /** Installs the app on an account, covering the given repositories. */
+    install(input: {
+      account: { login: string; id: number; type?: string };
+      repositories: FakeRepository[];
+      selection?: 'all' | 'selected';
+      suspended?: boolean;
+    }): FakeInstallation {
+      const id = nextInstallationId++;
+      const installation: FakeInstallation = {
+        id,
+        account: {
+          login: input.account.login,
+          id: input.account.id,
+          type: input.account.type ?? 'User',
+        },
+        repository_selection: input.selection ?? 'selected',
+        suspended_at: input.suspended ? '2026-12-01T00:00:00Z' : null,
+        html_url: `https://github.com/settings/installations/${String(id)}`,
+        app_slug: FAKE_APP_SLUG,
+      };
+      installations.set(id, installation);
+      installed.set(id, new Set(input.repositories.map((repository) => repository.id)));
+      return installation;
+    },
+
+    /** Removes the app from an account, as the account owner would. */
+    uninstall(installationId: number): void {
+      installations.delete(installationId);
+      installed.delete(installationId);
+    },
+
+    /** Gives a user access to repositories they do not own (a collaborator or org member). */
+    grant(user: FakeGithubUser, ...granted: FakeRepository[]): void {
+      const ids = grants.get(user.id) ?? new Set<number>();
+      for (const repository of granted) {
+        ids.add(repository.id);
+      }
+      grants.set(user.id, ids);
+    },
+
+    /** Takes a user's access to a repository away again. */
+    revoke(user: FakeGithubUser, repository: FakeRepository): void {
+      grants.get(user.id)?.delete(repository.id);
+    },
+
+    /** The user revokes the app's authorization: every token issued for them stops working. */
+    revokeAuthorization(user: FakeGithubUser): void {
+      for (const [token, owner] of accessTokens) {
+        if (owner.id === user.id) {
+          accessTokens.delete(token);
+        }
+      }
+      for (const [token, owner] of refreshTokens) {
+        if (owner.id === user.id) {
+          refreshTokens.delete(token);
+        }
+      }
+    },
+
     /** Makes every request fail until called again with `null`. */
-    failWith(mode: 'network' | 'server-error' | null): void {
+    failWith(mode: Failure): void {
       failure = mode;
     },
 

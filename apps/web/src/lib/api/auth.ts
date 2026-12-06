@@ -1,5 +1,5 @@
 import { currentUserResponseSchema, type CurrentUser } from '@codeatlas/shared';
-import { ApiClientError, apiClient } from './client';
+import { ApiClientError, apiClient, parseResponse } from './client';
 
 /** Cache key of the signed-in user. `null` in the cache means "known to be signed out". */
 export const currentUserQueryKey = ['auth', 'me'] as const;
@@ -19,15 +19,7 @@ export async function fetchCurrentUser(signal?: AbortSignal): Promise<CurrentUse
     throw error;
   }
 
-  const parsed = currentUserResponseSchema.safeParse(response.data);
-  if (!parsed.success) {
-    throw new ApiClientError(
-      'UNEXPECTED_RESPONSE',
-      'The API returned an unexpected response. The web app and API may be out of sync.',
-      { status: response.status },
-    );
-  }
-  return parsed.data.data;
+  return parseResponse(currentUserResponseSchema, response).data;
 }
 
 /** Ends the session on the server. */

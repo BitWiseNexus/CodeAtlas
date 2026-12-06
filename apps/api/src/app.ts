@@ -9,12 +9,17 @@ import { loadSession } from './middleware/auth.js';
 import { csrfProtection } from './middleware/csrf.js';
 import { errorHandler, notFoundHandler } from './middleware/error.js';
 import { rateLimit } from './middleware/rateLimit.js';
+import { createRequireRepositoryAccess } from './middleware/repositoryAccess.js';
 import { requestId } from './middleware/requestId.js';
 import { securityMiddleware } from './middleware/security.js';
 import { createAuthRouter } from './modules/auth/routes.js';
 import { createAuthService } from './modules/auth/service.js';
 import { createGithubModule } from './modules/github/index.js';
+import { createGithubRouter } from './modules/github/routes.js';
+import { createGithubDiscoveryService } from './modules/github/service.js';
 import { createHealthRouter } from './modules/health/routes.js';
+import { createRepositoriesRouter } from './modules/repositories/routes.js';
+import { createRepositoriesService } from './modules/repositories/service.js';
 
 export interface AppDependencies {
   env: Env;
@@ -74,6 +79,15 @@ export function createApp(deps: AppDependencies): Express {
     fetch: deps.fetch ?? globalThis.fetch,
   });
   const auth = createAuthService({ env, db, redis, logger, github });
+  const repositories = createRepositoriesService({ db, logger, github });
+  const discovery = createGithubDiscoveryService({
+    github,
+    findConnected: (userId, githubRepoIds) => repositories.findConnected(userId, githubRepoIds),
+  });
+  // The one ownership check shared by every route with a repository ID in its path.
+  const requireRepositoryAccess = createRequireRepositoryAccess({
+    findOwned: (userId, repositoryId) => repositories.findOwned(userId, repositoryId),
+  });
 
   const app = express();
   app.disable('x-powered-by');
@@ -104,7 +118,15 @@ export function createApp(deps: AppDependencies): Express {
   api.use(csrfProtection(env));
   api.use(express.json({ limit: JSON_BODY_LIMIT }));
 
+  // Everything below is specific to the signed-in user; no cache may keep a copy.
+  api.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
   api.use('/auth', createAuthRouter({ env, logger, redis, sessions, auth }));
+  api.use('/github', createGithubRouter({ discovery }));
+  api.use('/repositories', createRepositoriesRouter({ repositories, requireRepositoryAccess }));
 
   app.use('/api/v1', api);
 

@@ -2,7 +2,7 @@
 
 AI-powered GitHub repository intelligence. CodeAtlas connects to a GitHub repository, indexes its code into symbols, dependency relationships and embeddings, and answers questions about it with references to the actual files and lines.
 
-> **Status: early development.** The foundation is in place: sign-in with GitHub, API core (validation, error handling, rate limiting, security headers), database migrations, web app shell, worker and local infrastructure. Repository features are not implemented yet.
+> **Status: early development.** You can sign in with GitHub and connect repositories, either ones the GitHub App is installed on or public ones by address. Connected repositories are listed as "Not indexed yet": reading their code, indexing, search and the AI features are not implemented yet.
 
 ## Stack
 
@@ -47,7 +47,7 @@ docker-compose.yml   PostgreSQL (pgvector) and Redis for local development
 
    On Windows PowerShell: `Copy-Item .env.example .env`
 
-   Three values have no default and must be filled in before the API will start: `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` and `TOKEN_ENCRYPTION_KEY`. See [GitHub App setup](#github-app-setup).
+   Five values have no default and must be filled in before the API will start: `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY` and `TOKEN_ENCRYPTION_KEY`. See [GitHub App setup](#github-app-setup).
 
 3. Start PostgreSQL and Redis:
 
@@ -78,11 +78,11 @@ docker-compose.yml   PostgreSQL (pgvector) and Redis for local development
    | Ready   | http://localhost:3001/api/v1/health/ready (checks PostgreSQL and Redis) |
    | Worker  | no port (logs to the same terminal)                                     |
 
-   The web app proxies `/api` to the API, so the browser only talks to one origin. The home page shows whether the API is reachable.
+   The web app proxies `/api` to the API, so the browser only talks to one origin. After signing in you land on the repositories page (`/repos`).
 
 ## GitHub App setup
 
-CodeAtlas signs users in through a GitHub App. A GitHub App (rather than a classic OAuth App) is used because it can be limited to read-only access on the repositories you choose. Register one for local development:
+CodeAtlas signs users in and reads repositories through a GitHub App. A GitHub App (rather than a classic OAuth App) is used because it can be limited to read-only access on the repositories you choose. Register one for local development:
 
 1. On GitHub open **Settings → Developer settings → GitHub Apps → New GitHub App**.
 2. Fill in the form:
@@ -95,6 +95,7 @@ CodeAtlas signs users in through a GitHub App. A GitHub App (rather than a class
    | Expire user authorization tokens                       | Leave selected                                                                                |
    | Request user authorization (OAuth) during installation | Leave unselected                                                                              |
    | Enable Device Flow                                     | Leave unselected                                                                              |
+   | Setup URL (optional)                                   | `http://localhost:5173/repos`, so GitHub returns you to CodeAtlas after installing the app    |
    | Webhook → Active                                       | Unselect (webhooks are not used yet)                                                          |
    | Repository permissions                                 | **Contents**: Read-only, **Metadata**: Read-only, **Pull requests**: Read-only. Nothing else. |
    | Where can this GitHub App be installed?                | Only on this account                                                                          |
@@ -107,9 +108,36 @@ CodeAtlas signs users in through a GitHub App. A GitHub App (rather than a class
    node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
    ```
 
-6. Restart `npm run dev` and open http://localhost:5173. You are sent to the login page; **Sign in with GitHub** takes you to GitHub and back.
+6. Put the app's URL name in `GITHUB_APP_SLUG`. It is the last part of the **Public link** shown on the settings page: `https://github.com/apps/<slug>`.
+7. Under **Private keys** click **Generate a private key**. GitHub downloads a `.pem` file. Encode it as base64 and put the single line it prints in `GITHUB_APP_PRIVATE_KEY`:
 
-The callback URL must match exactly, including the port. It goes through the web app's address because the web dev server proxies `/api` to the API, which keeps the session cookie on a single origin. You do not need to install the app on a repository or generate a private key yet.
+   ```sh
+   node -e "console.log(require('fs').readFileSync(process.argv[1]).toString('base64'))" path/to/key.pem
+   ```
+
+   Treat it like a password. Once it is in `.env`, delete the `.pem` file.
+
+8. Restart `npm run dev` and open http://localhost:5173. You are sent to the login page; **Sign in with GitHub** takes you to GitHub and back.
+9. To connect a private repository, install the app: on the app's settings page choose **Install App**, pick your account, and select the repositories CodeAtlas may read. The **Connect repository** dialog in CodeAtlas links to the same page.
+
+The callback URL must match exactly, including the port. It goes through the web app's address because the web dev server proxies `/api` to the API, which keeps the session cookie on a single origin.
+
+## Connecting repositories
+
+**Connect repository** on the repositories page offers two ways:
+
+- **From the GitHub App.** Lists the repositories of the accounts where the app is installed and that you can access on GitHub. This is the only way to connect a private repository. Search looks through up to 2,000 repositories of an account.
+- **Public repository address.** Accepts `https://github.com/owner/name` or `owner/name` for any public repository; the app does not need to be installed on it.
+
+Connecting stores the repository's metadata (name, visibility, default branch, description, main language) and nothing else. No code is read yet. **Disconnect** removes everything CodeAtlas stored about the repository and changes nothing on GitHub.
+
+The AI features that are planned work by sending parts of a repository's code to Google's Gemini API. For a private repository CodeAtlas asks for your agreement first; you can connect without agreeing, and the AI features then stay off for that repository until you agree from its card.
+
+Access rules:
+
+- You only ever see repositories you connected. Asking for another user's repository answers `404`, exactly as if it did not exist.
+- Before connecting, CodeAtlas asks GitHub, with your own sign-in, whether you can access the repository. The installation number that GitHub puts in the Setup URL redirect is not trusted.
+- GitHub access is read-only. The app's short-lived installation tokens are created on demand, cached encrypted in Redis, and never stored in the database or sent to the browser.
 
 How sign-in is protected:
 
@@ -160,6 +188,8 @@ All configuration comes from `.env` in the repository root and is validated when
 | `REDIS_URL`                | API, worker             | none (required) | Redis connection string                                |
 | `GITHUB_APP_CLIENT_ID`     | API, worker             | none (required) | Client ID of your GitHub App                           |
 | `GITHUB_APP_CLIENT_SECRET` | API, worker             | none (required) | Client secret of your GitHub App                       |
+| `GITHUB_APP_SLUG`          | API, worker             | none (required) | URL name of your GitHub App (`github.com/apps/<slug>`) |
+| `GITHUB_APP_PRIVATE_KEY`   | API, worker             | none (required) | The app's private key (`.pem` file), base64-encoded    |
 | `TOKEN_ENCRYPTION_KEY`     | API, worker             | none (required) | 32 random bytes, base64; encrypts stored GitHub tokens |
 | `POSTGRES_USER`            | Docker Compose          | `codeatlas`     | Database user                                          |
 | `POSTGRES_PASSWORD`        | Docker Compose          | none (required) | Database password                                      |
@@ -177,6 +207,7 @@ If `TOKEN_ENCRYPTION_KEY` is lost or changed, the stored GitHub tokens can no lo
 - Successful responses are `{ "data": ... }`. Errors are `{ "error": { "code", "message", "details"?, "requestId" } }`, and the same ID is returned in the `X-Request-Id` header and written to the logs.
 - Every endpoint except the health checks and the two sign-in endpoints requires a session; without one the answer is `401 UNAUTHENTICATED`.
 - `POST`, `PUT`, `PATCH` and `DELETE` requests must carry `X-Requested-With: codeatlas` and an `Origin` header equal to `WEB_ORIGIN`; otherwise the answer is `403 CSRF_REJECTED`.
+- A route with a repository ID in its path answers `404 NOT_FOUND` when the repository is not yours, and `403 REPOSITORY_ACCESS_REVOKED` when GitHub no longer grants access to it. Connecting a repository twice answers `409 CONFLICT`.
 - Requests are rate limited per signed-in user (per address when anonymous), and sign-in attempts separately; the `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` headers describe the current window, and an exceeded limit returns `429` with `Retry-After`.
 
 ## Stopping and resetting
