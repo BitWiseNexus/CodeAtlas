@@ -122,6 +122,12 @@ export function RepositoryPage() {
           </div>
           <div className="flex flex-wrap gap-3">
             <Link
+              to={`/repos/${repository.data.id}/chat`}
+              className="rounded-md border border-slate-600 px-4 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+            >
+              Ask
+            </Link>
+            <Link
               to={`/repos/${repository.data.id}/search`}
               className="rounded-md border border-slate-600 px-4 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
             >

@@ -287,6 +287,31 @@ describe('GET /github/installations/:installationId/repositories', () => {
     expect(forHubot.data.map((item) => item.connectedRepositoryId)).toEqual([null, null]);
   });
 
+  it('stores the visibility GitHub reports for this user’s connected repositories', async () => {
+    github.grant(HUBOT, helloWorld);
+    const octocat = await signIn(ctx.app, github);
+    const hubot = await signIn(ctx.app, github, { user: HUBOT });
+    const id = await installationIdFor(octocat.agent, installation);
+    for (const agent of [octocat.agent, hubot.agent]) {
+      const connected = await agent
+        .post('/api/v1/repositories')
+        .set(CSRF_HEADERS)
+        .send({ installationId: id, githubRepoId: helloWorld.id });
+      expect(connected.status).toBe(201);
+    }
+    github.setVisibility(helloWorld, 'private');
+
+    const response = await octocat.agent.get(repositoriesPath(id));
+
+    expect(response.status).toBe(200);
+    const rows = await ctx.db.repository.findMany({
+      include: { user: { select: { login: true } } },
+    });
+    const visibility = Object.fromEntries(rows.map((row) => [row.user.login, row.isPrivate]));
+    // Only the rows of the user who asked are written.
+    expect(visibility).toEqual({ octocat: true, hubot: false });
+  });
+
   it('shows a member of an organization only the repositories they can reach', async () => {
     const visible = github.addRepository({ owner: 'acme', name: 'visible', private: true });
     const hidden = github.addRepository({ owner: 'acme', name: 'hidden', private: true });

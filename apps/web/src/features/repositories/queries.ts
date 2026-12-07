@@ -11,6 +11,7 @@ import {
   disconnectRepository,
   fetchRepositories,
   repositoriesQueryKey,
+  repositoryQueryKey,
   updateRepository,
 } from '../../lib/api/repositories';
 import { isBeingIndexed, RUN_POLL_INTERVAL_MS } from '../indexing/queries';
@@ -79,6 +80,8 @@ export function useUpdateRepository() {
       queryClient.setQueryData<Repository[]>(repositoriesQueryKey, (current) =>
         current?.map((item) => (item.id === repository.id ? repository : item)),
       );
+      // The repository's own pages (chat, for one) read it from its own key.
+      queryClient.setQueryData(repositoryQueryKey(repository.id), repository);
     },
   });
 }

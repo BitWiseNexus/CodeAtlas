@@ -426,6 +426,38 @@ describe('access is checked again when a run is started by hand', () => {
     expect(row.status).toBe('ready');
   });
 
+  it('stores the new visibility of a repository made private, which then needs the acknowledgement', async () => {
+    const repository = await connectRepository(agent, {
+      installationId: await installationIdFor(agent, installation),
+      githubRepoId: publicRepo.id,
+    });
+    await failRun(ctx.db, repository.latestRun?.id ?? '', 'INTERRUPTED');
+    expect(repository.isPrivate).toBe(false);
+    github.setVisibility(publicRepo, 'private');
+
+    const response = await start(agent, repository.id);
+
+    // Connected through the installation, so it can still be read.
+    expect(response.status).toBe(202);
+    const detail = repositoryResponseSchema.parse(
+      (await agent.get(`${REPOSITORIES}/${repository.id}`)).body,
+    );
+    expect(detail.data.isPrivate).toBe(true);
+    expect(detail.data.aiProcessingAcknowledged).toBe(false);
+    expect(logLines.join('')).toContain('repository visibility changed');
+  });
+
+  it('stores the new visibility of a private repository made public', async () => {
+    const repository = await connectAndSettle();
+    expect(repository.isPrivate).toBe(true);
+    github.setVisibility(privateRepo, 'public');
+
+    expect((await start(agent, repository.id)).status).toBe(202);
+
+    const row = await ctx.db.repository.findUniqueOrThrow({ where: { id: repository.id } });
+    expect(row.isPrivate).toBe(false);
+  });
+
   it('revokes a repository connected by address once it has become private', async () => {
     const repository = await connectRepository(agent, { url: publicRepo.html_url });
     await failRun(ctx.db, repository.latestRun?.id ?? '', 'INTERRUPTED');

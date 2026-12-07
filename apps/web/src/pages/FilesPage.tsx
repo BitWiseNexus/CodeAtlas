@@ -5,7 +5,13 @@ import { ErrorMessage } from '../components/ErrorMessage';
 import { CodeView } from '../features/files/CodeView';
 import { FileLinks } from '../features/files/FileLinks';
 import { FileTree } from '../features/files/FileTree';
-import { ancestorDirectories, lineCountText, parseStatusText } from '../features/files/labels';
+import {
+  ancestorDirectories,
+  lineCountText,
+  parseLineRange,
+  parseStatusText,
+  type LineRange,
+} from '../features/files/labels';
 import { useFile, useFileContent } from '../features/files/queries';
 import { SymbolOutline } from '../features/files/SymbolOutline';
 import { SymbolSearch } from '../features/files/SymbolSearch';
@@ -27,10 +33,12 @@ interface FilePanelProps {
   file: FileDetail;
   /** The symbol to set apart in the code, if it is one of this file's. */
   selectedSymbolId: string | null;
+  /** Lines to set apart when no symbol is selected. */
+  selectedLines: LineRange | null;
 }
 
 /** The selected file: what it is, how it was indexed, and its text. */
-function FilePanel({ repositoryId, file, selectedSymbolId }: FilePanelProps) {
+function FilePanel({ repositoryId, file, selectedSymbolId, selectedLines }: FilePanelProps) {
   const [showChunks, setShowChunks] = useState(false);
   const indexed = hasIndexedContent(file.parseStatus);
   const content = useFileContent(repositoryId, file.id, indexed);
@@ -90,7 +98,9 @@ function FilePanel({ repositoryId, file, selectedSymbolId }: FilePanelProps) {
             chunks={file.chunks}
             showChunks={showChunks}
             highlight={
-              symbol === undefined ? null : { startLine: symbol.startLine, endLine: symbol.endLine }
+              symbol === undefined
+                ? selectedLines
+                : { startLine: symbol.startLine, endLine: symbol.endLine }
             }
           />
         ) : null}
@@ -105,6 +115,7 @@ export function FilesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const fileId = searchParams.get('file');
   const symbolId = searchParams.get('symbol');
+  const lines = parseLineRange(searchParams.get('lines'));
 
   const repository = useRepository(repositoryId);
   const readable = repository.data !== undefined && repository.data.status !== 'access_revoked';
@@ -251,6 +262,7 @@ export function FilesPage() {
               repositoryId={repositoryId}
               file={file.data}
               selectedSymbolId={symbolId}
+              selectedLines={lines}
             />
           ) : null}
         </div>

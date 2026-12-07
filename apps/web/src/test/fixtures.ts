@@ -1,5 +1,9 @@
 import type {
   AiUsage,
+  ChatCitation,
+  ChatMessage,
+  ChatSession,
+  ChatSessionDetail,
   FileContent,
   FileDependencies,
   FileDependents,
@@ -444,4 +448,57 @@ export const AI_USAGE: AiUsage = {
       blockedUntil: null,
     },
   ],
+};
+
+// ── Chat ────────────────────────────────────────────────────────────────────
+
+export const CHAT_SESSION: ChatSession = {
+  id: '0193a5c2-7b1e-7c3a-9f00-0000000000d1',
+  repositoryId: REPOSITORY.id,
+  title: 'How are people greeted?',
+  scope: null,
+  createdAt: '2026-12-08T09:00:00.000Z',
+  updatedAt: '2026-12-08T09:00:12.000Z',
+};
+
+/** The `Greeter` class of `SERVICE_SOURCE`, lines 4–8. */
+export const GREETER_CITATION: ChatCitation = {
+  ref: 'S1',
+  chunkId: '0193a5c2-7b1e-7c3a-9f00-0000000000e1',
+  path: 'src/service.ts',
+  startLine: 4,
+  endLine: 8,
+};
+
+export const CHAT_QUESTION: ChatMessage = {
+  id: '0193a5c2-7b1e-7c3a-9f00-0000000000d2',
+  role: 'user',
+  content: 'How are people greeted?',
+  status: 'complete',
+  citations: [],
+  grounded: null,
+  commitSha: null,
+  model: null,
+  inputTokens: null,
+  outputTokens: null,
+  createdAt: '2026-12-08T09:00:00.000Z',
+};
+
+export const CHAT_ANSWER: ChatMessage = {
+  id: '0193a5c2-7b1e-7c3a-9f00-0000000000d3',
+  role: 'assistant',
+  content: 'The `Greeter` class greets people [S1].',
+  status: 'complete',
+  citations: [GREETER_CITATION],
+  grounded: true,
+  commitSha: '7fd1a60b01f91b314f59955a4e4d4e80d8edf11d',
+  model: 'gemini-3.5-flash-lite',
+  inputTokens: 2400,
+  outputTokens: 60,
+  createdAt: '2026-12-08T09:00:12.000Z',
+};
+
+export const CHAT_SESSION_DETAIL: ChatSessionDetail = {
+  ...CHAT_SESSION,
+  messages: [CHAT_QUESTION, CHAT_ANSWER],
 };

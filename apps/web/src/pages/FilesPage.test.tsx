@@ -489,6 +489,13 @@ describe('FilesPage', () => {
     expect(tree().queryByRole('button', { name: 'service.ts' })).not.toBeInTheDocument();
   });
 
+  it('sets apart the lines named in the address, as a chat citation links them', async () => {
+    renderPage(`?file=${FILE_DETAIL.id}&lines=2-4`);
+
+    await screen.findByRole('region', { name: 'File content' });
+    expect(highlightedLines()).toEqual(['2', '3', '4']);
+  });
+
   it('says so when the file in the address is not in the index', async () => {
     fetchFileMock.mockRejectedValue(
       new ApiClientError('NOT_FOUND', 'File not found', { status: 404 }),

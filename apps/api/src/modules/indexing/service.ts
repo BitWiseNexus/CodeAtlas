@@ -38,7 +38,8 @@ export interface IndexingService {
   /**
    * Asks GitHub, with the owner's own token, whether they can still read the repository.
    * If not, the repository is marked `access_revoked` and `REPOSITORY_ACCESS_REVOKED` is
-   * thrown; if access is back, a revoked repository is restored.
+   * thrown; if access is back, a revoked repository is restored. The visibility GitHub
+   * reports is stored, so a repository made private needs the AI acknowledgement.
    */
   verifyAccess(repository: RepositoryRecord): Promise<RepositoryRecord>;
   /** A page of the repository's runs, newest first. */
@@ -147,10 +148,19 @@ export function createIndexingService(deps: IndexingServiceDependencies): Indexi
         throw repositoryAccessRevoked();
       }
 
+      if (info.isPrivate !== repository.isPrivate) {
+        // From here on a private repository needs the acknowledgement before any of its
+        // code is sent to Gemini (`allowsAiProcessing`).
+        logger.info(
+          { repositoryId: repository.id, isPrivate: info.isPrivate },
+          'repository visibility changed',
+        );
+      }
       return db.repository.update({
         where: { id: repository.id },
         data: {
           accessCheckedAt: new Date(),
+          isPrivate: info.isPrivate,
           ...(repository.status === 'access_revoked'
             ? { status: repository.indexedCommitSha === null ? 'pending' : 'ready' }
             : {}),

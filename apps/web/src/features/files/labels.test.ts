@@ -3,6 +3,7 @@ import {
   ancestorDirectories,
   chunkTypeLabel,
   lineCountText,
+  parseLineRange,
   parseStatusText,
   referenceKindLabel,
   resolutionLabel,
@@ -58,5 +59,15 @@ describe('ancestorDirectories', () => {
       'apps/api/src',
     ]);
     expect(ancestorDirectories('README.md')).toEqual([]);
+  });
+});
+
+describe('parseLineRange', () => {
+  it('reads a range of lines, or one line, and nothing else', () => {
+    expect(parseLineRange('12-30')).toEqual({ startLine: 12, endLine: 30 });
+    expect(parseLineRange('7')).toEqual({ startLine: 7, endLine: 7 });
+    for (const value of [null, '', '0', '30-12', '1-', 'a-b', '1-2-3', ' 4']) {
+      expect(parseLineRange(value)).toBeNull();
+    }
   });
 });

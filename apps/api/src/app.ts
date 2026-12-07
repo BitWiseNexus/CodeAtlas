@@ -116,7 +116,7 @@ export function createApp(deps: AppDependencies): Express {
   const chat = createChatService({ db, redis, logger, ai, search, code });
   const discovery = createGithubDiscoveryService({
     github,
-    findConnected: (userId, githubRepoIds) => repositories.findConnected(userId, githubRepoIds),
+    findConnected: (userId, reported) => repositories.findConnected(userId, reported),
   });
   // The one ownership check shared by every route with a repository ID in its path.
   const requireRepositoryAccess = createRequireRepositoryAccess({

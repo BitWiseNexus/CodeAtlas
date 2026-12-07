@@ -2,7 +2,7 @@
 
 AI-powered GitHub repository intelligence. CodeAtlas connects to a GitHub repository, indexes its code into symbols, dependency relationships and embeddings, and answers questions about it with references to the actual files and lines.
 
-> **Status: early development.** You can sign in with GitHub, connect repositories (ones the GitHub App is installed on, or public ones by address) and have them indexed: a background worker downloads a snapshot of the tracked branch, decides which files are worth indexing, parses TypeScript, JavaScript and Python into symbols, splits every indexed file into chunks, and works out which file imports which and which symbol uses which. A file explorer shows the result, and a search page finds code by its words and names and, with a Gemini API key, by its meaning. With a key, the API also answers questions about a repository, streamed, with citations of the files and lines the answer rests on; there is no chat page in the web app yet, so this is usable through the API only. Embedding, search by meaning and answering questions have been run against the real Gemini API on a small repository; how the app behaves when the quota runs out has only been exercised in tests so far. The other AI features are not implemented yet.
+> **Status: early development.** You can sign in with GitHub, connect repositories (ones the GitHub App is installed on, or public ones by address) and have them indexed: a background worker downloads a snapshot of the tracked branch, decides which files are worth indexing, parses TypeScript, JavaScript and Python into symbols, splits every indexed file into chunks, and works out which file imports which and which symbol uses which. A file explorer shows the result, and a search page finds code by its words and names and, with a Gemini API key, by its meaning. With a key, a chat page answers questions about a repository, streamed, with citations that open the files and lines the answer rests on. Embedding, search by meaning and answering questions have been run against the real Gemini API on a small repository; how the app behaves when the quota runs out has only been exercised in tests so far. The other AI features are not implemented yet.
 
 ## Stack
 
@@ -144,7 +144,7 @@ Optional. Without a key CodeAtlas indexes repositories and searches them by word
 - **From the GitHub App.** Lists the repositories of the accounts where the app is installed and that you can access on GitHub. This is the only way to connect a private repository. Search looks through up to 2,000 repositories of an account.
 - **Public repository address.** Accepts `https://github.com/owner/name` or `owner/name` for any public repository; the app does not need to be installed on it.
 
-Connecting stores the repository's metadata (name, visibility, default branch, description, main language) and starts its first index run. **Disconnect** removes everything CodeAtlas stored about the repository and changes nothing on GitHub.
+Connecting stores the repository's metadata (name, visibility, default branch, description, main language) and starts its first index run. The stored visibility is brought up to date whenever CodeAtlas asks GitHub about the repository again: before a run you start by hand, and when you open the list of repositories to connect. A repository made private on GitHub is then treated as private, including the agreement below; between those moments CodeAtlas does not notice the change. **Disconnect** removes everything CodeAtlas stored about the repository and changes nothing on GitHub.
 
 The AI features (so far: embedding the code so that it can be searched by meaning, and answering questions about it) work by sending parts of a repository's code to Google's Gemini API. For a private repository CodeAtlas asks for your agreement first; you can connect without agreeing, and the AI features then stay off for that repository until you agree from its card. If you agree after the repository was indexed, press **Re-index** to have it embedded. Withdrawing the agreement stops any further sending and the use of what was embedded; it cannot take back what was already sent.
 
@@ -245,7 +245,7 @@ An embedding is a list of 768 numbers that the Gemini embedding model computes f
 - **Imports** (files of the repository with the names taken from them, packages, and imports that were not found) and **Imported by** for the selected file; every file listed opens in the explorer;
 - a search over symbol names across the repository.
 
-The explorer shows what was indexed, so redacted values appear as `[REDACTED]` and the text is that of the last completed run. Code is displayed as plain text without syntax highlighting. The selected file and symbol are part of the address, so a view can be bookmarked; symbol links stop working once the file is indexed again after a change.
+The explorer shows what was indexed, so redacted values appear as `[REDACTED]` and the text is that of the last completed run. Code is displayed as plain text without syntax highlighting. The selected file and symbol, or a range of lines (`?lines=4-8`, which is how answers link to the code), are part of the address, so a view can be bookmarked; symbol links stop working once the file is indexed again after a change.
 
 ### Searching the code
 
@@ -268,7 +268,15 @@ The ranking uses standard settings that have not been tuned on real questions ye
 
 ### Asking questions
 
-With a Gemini API key, CodeAtlas answers questions about an indexed repository in conversations ("chat sessions"). The web app has no page for this yet; the endpoints are listed under [API conventions](#api-conventions).
+With a Gemini API key, CodeAtlas answers questions about an indexed repository in conversations ("chat sessions"). **Ask** on a repository's page opens the chat page (`/repos/<id>/chat`); the endpoints are listed under [API conventions](#api-conventions).
+
+- The list on the left holds your conversations with this repository, most recently used first. A new conversation is titled "New chat" until its first question; it can be renamed or deleted from its header.
+- Type a question and press Enter (Shift+Enter starts a new line). **Only in** limits it to a directory or file, such as `src/auth`.
+- The answer appears as it is written and can be stopped. When it is complete, it is replaced by the stored answer with its checked citations. If it breaks off, what was written stays and the page says so; a question that was refused (for example because the quota is used up, with the time it resets) goes back into the box.
+- Each citation (`S1`, `S2`, …) opens the cited lines in a preview, in the file explorer, and on GitHub at the commit the answer was based on. If the repository was indexed again since, the preview says that the lines may have changed.
+- Answers are shown as formatted text with highlighted code. They come from a model and are treated as untrusted: HTML in them is shown as text, only `https:` links work, and images are never loaded.
+- The line under the form shows how much of today's quota for answering questions the server has used.
+- One answer is written at a time. Leaving the page or switching conversations stops it.
 
 How an answer is put together:
 

@@ -29,7 +29,16 @@ const routes: RouteObject[] = [
       },
       {
         element: <AppLayout wide />,
-        children: [{ path: '/repos/:repositoryId/files', element: <FilesPage /> }],
+        children: [
+          { path: '/repos/:repositoryId/files', element: <FilesPage /> },
+          {
+            // One route with or without a chat, so the page stays mounted when a new chat
+            // gets its address and an answer being written is not interrupted.
+            path: '/repos/:repositoryId/chat/:sessionId?',
+            // Loaded when first opened: it brings the Markdown renderer with it.
+            lazy: async () => ({ Component: (await import('./pages/ChatPage')).ChatPage }),
+          },
+        ],
       },
     ],
   },

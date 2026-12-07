@@ -83,6 +83,25 @@ export function lineCountText(count: number): string {
   return `${count.toLocaleString()} ${count === 1 ? 'line' : 'lines'}`;
 }
 
+export interface LineRange {
+  startLine: number;
+  endLine: number;
+}
+
+/**
+ * Lines to set apart, from the address: `12-30`, or `12` for one line (how a chat citation
+ * links them). `null` for anything else.
+ */
+export function parseLineRange(value: string | null): LineRange | null {
+  const match = value === null ? null : /^(\d{1,7})(?:-(\d{1,7}))?$/.exec(value);
+  if (match === null) {
+    return null;
+  }
+  const startLine = Number(match[1]);
+  const endLine = match[2] === undefined ? startLine : Number(match[2]);
+  return startLine >= 1 && endLine >= startLine ? { startLine, endLine } : null;
+}
+
 /** The directories above a file, outermost first: `a/b/c.ts` gives `a`, `a/b`. */
 export function ancestorDirectories(path: string): string[] {
   const parts = path.split('/').slice(0, -1);

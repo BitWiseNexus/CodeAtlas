@@ -66,8 +66,14 @@ export interface RepositoriesService {
   update(repository: RepositoryRecord, body: UpdateRepositoryBody): Promise<Repository>;
   /** Disconnects the repository and deletes everything stored for it. */
   remove(repository: RepositoryRecord): Promise<void>;
-  /** Which of these GitHub repositories the user has connected: GitHub ID → CodeAtlas ID. */
-  findConnected(userId: string, githubRepoIds: readonly bigint[]): Promise<Map<bigint, string>>;
+  /**
+   * Which of these GitHub repositories the user has connected: GitHub ID → CodeAtlas ID.
+   * The visibility GitHub reported is stored for the connected ones whose visibility changed.
+   */
+  findConnected(
+    userId: string,
+    reported: readonly Pick<GithubRepositoryInfo, 'githubRepoId' | 'isPrivate'>[],
+  ): Promise<Map<bigint, string>>;
   /** The repository as the API returns it, with its most recent index run. */
   toResponse(record: RepositoryRecord): Promise<Repository>;
 }
@@ -256,14 +262,25 @@ export function createRepositoriesService(
       );
     },
 
-    async findConnected(userId, githubRepoIds) {
-      if (githubRepoIds.length === 0) {
+    async findConnected(userId, reported) {
+      if (reported.length === 0) {
         return new Map();
       }
+      const visibility = new Map(reported.map((info) => [info.githubRepoId, info.isPrivate]));
       const rows = await db.repository.findMany({
-        where: { userId, githubRepoId: { in: [...githubRepoIds] } },
-        select: { id: true, githubRepoId: true },
+        where: { userId, githubRepoId: { in: [...visibility.keys()] } },
+        select: { id: true, githubRepoId: true, isPrivate: true },
       });
+
+      // GitHub has just said what each one is; a repository made private since it was
+      // connected needs the AI acknowledgement before its code is sent to Gemini.
+      for (const row of rows) {
+        const isPrivate = visibility.get(row.githubRepoId);
+        if (isPrivate !== undefined && isPrivate !== row.isPrivate) {
+          await db.repository.update({ where: { id: row.id }, data: { isPrivate } });
+          logger.info({ repositoryId: row.id, isPrivate }, 'repository visibility changed');
+        }
+      }
       return new Map(rows.map((row) => [row.githubRepoId, row.id]));
     },
   };

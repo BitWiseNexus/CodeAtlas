@@ -53,29 +53,48 @@ export function toApiClientError(error: unknown): ApiClientError {
     if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
       return new ApiClientError('TIMEOUT', 'The CodeAtlas API took too long to respond.');
     }
-    return new ApiClientError('NETWORK_ERROR', UNREACHABLE_MESSAGE);
+    return unreachableError();
   }
 
   const headerValue: unknown = response.headers['x-request-id'];
-  const headerRequestId = typeof headerValue === 'string' ? headerValue : null;
+  return errorFromResponse(
+    response.status,
+    response.data,
+    typeof headerValue === 'string' ? headerValue : null,
+  );
+}
 
-  const envelope = apiErrorSchema.safeParse(response.data);
+/** The error for a request that got no answer at all. */
+export function unreachableError(): ApiClientError {
+  return new ApiClientError('NETWORK_ERROR', UNREACHABLE_MESSAGE);
+}
+
+/**
+ * The error for an answer with an error status: the API's own error when the body is its
+ * error envelope, otherwise a description of what came back instead.
+ */
+export function errorFromResponse(
+  status: number,
+  body: unknown,
+  headerRequestId: string | null,
+): ApiClientError {
+  const envelope = apiErrorSchema.safeParse(body);
   if (envelope.success) {
     const { code, message, details, requestId } = envelope.data.error;
-    return new ApiClientError(code, message, { status: response.status, requestId, details });
+    return new ApiClientError(code, message, { status, requestId, details });
   }
 
-  if (GATEWAY_STATUSES.has(response.status)) {
+  if (GATEWAY_STATUSES.has(status)) {
     return new ApiClientError('NETWORK_ERROR', UNREACHABLE_MESSAGE, {
-      status: response.status,
+      status,
       requestId: headerRequestId,
     });
   }
 
   return new ApiClientError(
     'UNEXPECTED_RESPONSE',
-    `The API returned an unexpected response (HTTP ${String(response.status)}).`,
-    { status: response.status, requestId: headerRequestId },
+    `The API returned an unexpected response (HTTP ${String(status)}).`,
+    { status, requestId: headerRequestId },
   );
 }
 
@@ -103,20 +122,27 @@ export function parseResponse<T>(
   return parsed.data;
 }
 
+/** Where the API is: the same origin, proxied to the API in development. */
+export const API_BASE_URL = '/api/v1';
+
+/** The header the API requires on every state-changing request (CSRF defence). */
+export const CSRF_HEADER = { 'X-Requested-With': 'codeatlas' } as const;
+
 /**
- * Axios instance for every call to the CodeAtlas API.
+ * Axios instance for every call to the CodeAtlas API, except an answer streamed by chat,
+ * which needs `fetch` (`lib/api/chat.ts`).
  *
  * Requests go to the same origin (`/api/v1`, proxied to the API in development), carry the
  * session cookie, and send the custom header the API requires on state-changing requests.
  * Every failure is rejected as an `ApiClientError`.
  */
 export const apiClient = axios.create({
-  baseURL: '/api/v1',
+  baseURL: API_BASE_URL,
   timeout: 15_000,
   withCredentials: true,
   headers: {
     Accept: 'application/json',
-    'X-Requested-With': 'codeatlas',
+    ...CSRF_HEADER,
   },
 });
 

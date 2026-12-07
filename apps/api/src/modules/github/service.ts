@@ -12,8 +12,14 @@ export const REPOSITORY_PAGE_SIZE = 30;
 
 export interface GithubDiscoveryDependencies {
   github: Pick<GithubModule, 'api' | 'installUrl' | 'recordInstallations' | 'findInstallation'>;
-  /** Which of these GitHub repositories the user already connected: GitHub ID → CodeAtlas ID. */
-  findConnected: (userId: string, githubRepoIds: readonly bigint[]) => Promise<Map<bigint, string>>;
+  /**
+   * Which of these GitHub repositories the user already connected: GitHub ID → CodeAtlas ID.
+   * Also stores the visibility GitHub reported for the connected ones.
+   */
+  findConnected: (
+    userId: string,
+    reported: readonly Pick<GithubRepositoryInfo, 'githubRepoId' | 'isPrivate'>[],
+  ) => Promise<Map<bigint, string>>;
 }
 
 export interface GithubDiscoveryService {
@@ -39,10 +45,7 @@ export function createGithubDiscoveryService(
     userId: string,
     repositories: readonly GithubRepositoryInfo[],
   ): Promise<ConnectableRepository[]> {
-    const connected = await findConnected(
-      userId,
-      repositories.map((repository) => repository.githubRepoId),
-    );
+    const connected = await findConnected(userId, repositories);
     return repositories.map((repository) => ({
       githubRepoId: Number(repository.githubRepoId),
       fullName: repository.fullName,
