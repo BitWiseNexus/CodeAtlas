@@ -102,6 +102,30 @@ export function RepositoryPage() {
 
       <IndexStatusPanel repository={repository.data} detail={detail.data} />
 
+      {readable && repository.data.indexedCommitSha !== null ? (
+        <section
+          aria-labelledby="code-heading"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-slate-800 bg-slate-900/50 p-5"
+        >
+          <div>
+            <h2 id="code-heading" className="text-lg font-medium">
+              Code
+            </h2>
+            <p className="mt-1 text-sm text-slate-400">
+              {repository.data.fileCount.toLocaleString()} files ·{' '}
+              {repository.data.symbolCount.toLocaleString()} symbols ·{' '}
+              {repository.data.chunkCount.toLocaleString()} chunks
+            </p>
+          </div>
+          <Link
+            to={`/repos/${repository.data.id}/files`}
+            className="rounded-md border border-slate-600 px-4 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+          >
+            Browse files
+          </Link>
+        </section>
+      ) : null}
+
       {readable ? (
         <section aria-labelledby="run-history-heading">
           <h2 id="run-history-heading" className="mb-3 text-lg font-medium">

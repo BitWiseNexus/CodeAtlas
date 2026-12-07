@@ -1,0 +1,61 @@
+status: parsed
+lines: 83
+symbols:
+  variable MAX_ATTEMPTS [6-6] exported
+      signature: const MAX_ATTEMPTS = 3
+      doc: "Limits shared by everything in this file."
+  interface Task [9-12] exported
+      signature: interface Task
+  type_alias TaskFilter [14-14] exported
+      signature: type TaskFilter = (task: Task) => boolean;
+  enum Priority [16-19] exported
+      signature: enum Priority
+  class TaskService [25-44] exported
+      signature: class TaskService
+      doc: "Looks after tasks.\nSecond line of the description."
+  method TaskService.constructor [29-29] exported
+      signature: constructor(private readonly logger: Logger)
+  method TaskService.create [32-37] exported
+      signature: async create(title: string): Promise<Task>
+      doc: "Creates a task and remembers it."
+  method TaskService.forget [39-41] internal
+      signature: private forget(id: string): void
+  method TaskService.#audit [43-43] internal
+      signature: #audit(): void
+  function byTitle [48-48] exported
+      signature: const byTitle = (title: string): TaskFilter =>
+      doc: "Plain line comment above a function.\nIt has two lines."
+  function delay [50-57] internal
+      signature: function delay(ms: number): Promise<void>
+  function retry [59-70] exported
+      signature: async function retry<T>(work: () => Promise<T>): Promise<T>
+  module Internal [72-75] exported
+      signature: namespace Internal
+  function Internal.reset [73-73] exported
+      signature: function reset(): void
+  function Internal.hidden [74-74] internal
+      signature: function hidden(): void
+  function helper [81-81] exported
+      signature: function helper(): void
+chunks:
+  module_preamble [1-20]
+  class [21-45] TaskService
+      // Symbol: TaskService (exported class)
+      // Signature: class TaskService
+      // Uses: Injectable, Map, randomUUID, cache.set, store.save, cache.delete, Logger, store
+  function [46-49] byTitle
+      // Symbol: byTitle (exported function)
+      // Signature: const byTitle = (title: string): TaskFilter =>
+  function [50-58] delay
+      // Symbol: delay (function)
+      // Signature: function delay(ms: number): Promise<void>
+      // Uses: Promise, resolve, setTimeout
+  function [59-71] retry
+      // Symbol: retry (exported function)
+      // Signature: async function retry<T>(work: () => Promise<T>): Promise<T>
+      // Uses: work, delay
+  module_preamble [72-80]
+  function [81-82] helper
+      // Symbol: helper (exported function)
+      // Signature: function helper(): void
+  module_preamble [83-83]

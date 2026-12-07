@@ -1,0 +1,42 @@
+status: parsed
+lines: 36
+symbols:
+  function readJson [8-10] exported
+      signature: function readJson(file)
+      doc: "Reads a JSON file."
+  class Cache [12-23] exported
+      signature: class Cache
+  method Cache.get [16-18] exported
+      signature: get(key)
+  method Cache.onChange [20-22] exported
+      signature: onChange = (key) =>
+  function writeJson [25-27] exported
+      signature: var writeJson = function (file, value)
+  function unused [29-29] internal
+      signature: function unused()
+  function clear [32-34] exported
+      signature: exports.clear = function ()
+chunks:
+  module_preamble [1-4]
+      // Uses: require
+  function [5-11] readJson
+      // Symbol: readJson (exported function)
+      // Signature: function readJson(file)
+      // Uses: JSON.parse, fs.readFileSync
+  class [12-24] Cache
+      // Symbol: Cache (exported class)
+      // Signature: class Cache
+      // Uses: Cache, Map, items.get, items.delete
+  function [25-28] writeJson
+      // Symbol: writeJson (exported function)
+      // Signature: var writeJson = function (file, value)
+      // Uses: fs.writeFileSync, JSON.stringify
+  function [29-30] unused
+      // Symbol: unused (function)
+      // Signature: function unused()
+  module_preamble [31-31]
+  function [32-35] clear
+      // Symbol: clear (exported function)
+      // Signature: exports.clear = function ()
+      // Uses: Cache.shared.items.clear
+  module_preamble [36-36]

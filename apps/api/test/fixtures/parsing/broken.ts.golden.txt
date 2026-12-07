@@ -1,0 +1,12 @@
+status: parsed
+lines: 16
+symbols:
+  function before [3-5] exported
+      signature: function before(): number
+chunks:
+  module_preamble [1-2]
+  function [3-6] before
+      // Symbol: before (exported function)
+      // Signature: function before(): number
+      // Uses: a
+  module_preamble [7-16]

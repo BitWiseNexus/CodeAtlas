@@ -1,0 +1,28 @@
+Intro text before any heading.
+
+# Guide
+
+Welcome.
+
+## Install
+
+Run the installer.
+
+```bash
+# not a heading
+npm install
+```
+
+## Use
+
+### Basics
+
+Start it.
+
+### Advanced
+
+Tune it.
+
+# Appendix
+
+Notes.

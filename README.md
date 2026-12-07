@@ -2,14 +2,14 @@
 
 AI-powered GitHub repository intelligence. CodeAtlas connects to a GitHub repository, indexes its code into symbols, dependency relationships and embeddings, and answers questions about it with references to the actual files and lines.
 
-> **Status: early development.** You can sign in with GitHub, connect repositories (ones the GitHub App is installed on, or public ones by address) and have them indexed: a background worker downloads a snapshot of the tracked branch, decides which files are worth indexing and records them. Parsing the code, search and the AI features are not implemented yet.
+> **Status: early development.** You can sign in with GitHub, connect repositories (ones the GitHub App is installed on, or public ones by address) and have them indexed: a background worker downloads a snapshot of the tracked branch, decides which files are worth indexing, parses TypeScript, JavaScript and Python into symbols and splits every indexed file into chunks. A file explorer shows the result. The dependency graph, search and the AI features are not implemented yet.
 
 ## Stack
 
 | Layer          | Technology                                                                 |
 | -------------- | -------------------------------------------------------------------------- |
 | Web            | React, Vite, TypeScript, Tailwind CSS, React Router, TanStack Query, Axios |
-| API and worker | Node.js, Express, TypeScript, Zod, Pino                                    |
+| API and worker | Node.js, Express, TypeScript, Zod, Pino, BullMQ, Tree-sitter (WebAssembly) |
 | Data           | PostgreSQL with pgvector, Prisma, Redis                                    |
 | Tooling        | npm workspaces, ESLint, Prettier, Vitest, Docker Compose                   |
 
@@ -143,9 +143,10 @@ What a run does at this stage:
 
 1. Looks up the commit the tracked branch points at and downloads GitHub's snapshot (a `tar.gz`) of exactly that commit into a temporary directory, which is removed again when the run ends, whether it succeeded or failed.
 2. Lists every file with its size and git blob hash, and decides which ones to index.
-3. Replaces the repository's file list in the database in one step and marks the repository **Ready**.
+3. Parses the files to index and splits them into chunks (see [Parsing and chunking](#parsing-and-chunking)). Files that have not changed since the last run keep what was stored for them.
+4. Replaces the repository's file list, symbols and chunks in the database in one step and marks the repository **Ready**. A run that fails leaves the previous index as it was.
 
-Only the file list is stored: path, language (from the file name), size, line count, hash and, for files that are left out, the reason. File contents are not stored yet.
+For every file the database holds its path, language (from the file name), size, line count, hash and, for files that are left out, the reason. For indexed files it also holds their symbols and their text, cut into chunks, after the redaction described below. Nothing is sent to an AI service yet.
 
 Files that are left out, with the reason shown on the repository's page:
 
@@ -163,6 +164,33 @@ Files that are left out, with the reason shown on the repository's page:
 Files left out because of their path or size are only hashed as the download streams past; they are never written to disk.
 
 The snapshot is treated as untrusted input. Its entries are never written under their own names, so no path in it can reach outside the temporary directory. A snapshot that contains anything a git repository cannot (absolute paths, `..`, hard links, device files, the same path twice) is rejected, and so is a repository over the size limits below.
+
+### Parsing and chunking
+
+| Files                                                                                                                         | What happens                                                                               |
+| ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| TypeScript and TSX, JavaScript and JSX (`.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`), Python (`.py`, `.pyi`) | Parsed with Tree-sitter. Symbols are extracted and chunks follow the structure of the code |
+| Markdown (`.md`, `.mdx`, `.markdown`)                                                                                         | Split at headings                                                                          |
+| Every other text file                                                                                                         | Split into windows of 60 lines that overlap by 10                                          |
+
+- **Symbols** are functions, classes, methods, interfaces, type aliases, enums, namespaces and module-level variables, each with its qualified name (`AuthService.login`), signature, documentation comment, line range and whether it is exported.
+- **Chunks** are whole-line ranges. A function is one chunk together with the comment above it; a small class is one chunk; a larger class becomes a header chunk and one chunk per method; imports and loose statements are grouped. Anything too large for one chunk (a long function, a big test suite, a large object literal) is cut between the statements inside it. For parsed and Markdown files every line belongs to exactly one chunk, so a file can be put back together from its chunks.
+- A file with syntax errors is still parsed as far as the parser can recover. If parsing fails altogether, the file is split by lines instead.
+- The grammars are prebuilt WebAssembly files from the `@vscode/tree-sitter-wasm` package; nothing is compiled when you install.
+- A repository may produce at most `INDEX_MAX_CHUNKS` chunks; beyond that the run fails and nothing is stored.
+
+**Secrets.** Before a file is parsed, anything in it that looks like a credential is replaced with `[REDACTED]`: private key blocks, tokens in well-known formats (AWS, GitHub, Google, Slack, Stripe, npm, `sk-…` keys, JSON Web Tokens), passwords inside URLs, and random-looking values assigned to names such as `password`, `secret`, `api_key` or `token`. Everything stored and shown is derived from the redacted text, and only the number of replacements is logged. This is a best-effort safety net on top of the path rules above, not a guarantee: a secret that matches none of the patterns is stored as written. Keep secrets out of repositories you index.
+
+### Browsing the code
+
+**Browse files** on a repository's page opens the explorer (`/repos/<id>/files`):
+
+- a file tree that loads one folder at a time and also lists the files that were left out, with the reason;
+- the indexed text of the selected file with line numbers, and a switch that marks where each chunk begins;
+- the file's symbols as an outline; selecting one highlights its lines and shows its signature and documentation;
+- a search over symbol names across the repository.
+
+The explorer shows what was indexed, so redacted values appear as `[REDACTED]` and the text is that of the last completed run. Code is displayed as plain text without syntax highlighting. The selected file and symbol are part of the address, so a view can be bookmarked; symbol links stop working once the file is indexed again after a change.
 
 A repository has at most one run at a time; starting another while one is queued or running returns the one under way. Before a run you start by hand, CodeAtlas asks GitHub again whether you can still read the repository. A run that fails because GitHub could not be reached is retried twice before it is reported as failed. If the worker is not running, runs stay queued and start when it comes up.
 
@@ -227,6 +255,7 @@ All configuration comes from `.env` in the repository root and is validated when
 | `INDEX_MAX_FILE_BYTES`     | Worker                  | `524288`        | Largest file that is indexed (512 KB)                  |
 | `INDEX_MAX_FILES`          | Worker                  | `20000`         | Most files indexed per repository                      |
 | `INDEX_MAX_ARCHIVE_BYTES`  | Worker                  | `524288000`     | Largest unpacked repository snapshot (500 MB)          |
+| `INDEX_MAX_CHUNKS`         | Worker                  | `200000`        | Most chunks one repository may produce                 |
 | `POSTGRES_USER`            | Docker Compose          | `codeatlas`     | Database user                                          |
 | `POSTGRES_PASSWORD`        | Docker Compose          | none (required) | Database password                                      |
 | `POSTGRES_DB`              | Docker Compose          | `codeatlas`     | Database name                                          |
@@ -245,6 +274,7 @@ If `TOKEN_ENCRYPTION_KEY` is lost or changed, the stored GitHub tokens can no lo
 - `POST`, `PUT`, `PATCH` and `DELETE` requests must carry `X-Requested-With: codeatlas` and an `Origin` header equal to `WEB_ORIGIN`; otherwise the answer is `403 CSRF_REJECTED`.
 - A route with a repository ID in its path answers `404 NOT_FOUND` when the repository is not yours, and `403 REPOSITORY_ACCESS_REVOKED` when GitHub no longer grants access to it. Connecting a repository twice answers `409 CONFLICT`.
 - `POST /repositories/:id/index-runs` answers `202` with the run it started, or `200` with the run already under way. A repository can be indexed ten times an hour.
+- `GET /repositories/:id/files?path=` lists one level of the file tree, `GET /repositories/:id/files/:fileId` returns a file's symbols and chunk ranges, and `GET /repositories/:id/files/:fileId/content` its indexed text (`422 UNSUPPORTED` for a file that was left out). `GET /repositories/:id/symbols?q=` looks symbols up by name and `GET /repositories/:id/symbols/:symbolId` returns one with its members.
 - Requests are rate limited per signed-in user (per address when anonymous), and sign-in attempts separately; the `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` headers describe the current window, and an exceeded limit returns `429` with `Retry-After`.
 
 ## Stopping and resetting

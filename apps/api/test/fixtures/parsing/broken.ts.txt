@@ -1,0 +1,16 @@
+import { a } from './a';
+
+export function before(): number {
+  return a + 1;
+}
+
+export class Half {
+  method( {
+    return 1
+  }
+
+export function after(): number {
+  return 2;
+}
+
+const unfinished = [1, 2,

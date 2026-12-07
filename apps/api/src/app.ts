@@ -21,6 +21,8 @@ import { createGithubDiscoveryService } from './modules/github/service.js';
 import { createHealthRouter } from './modules/health/routes.js';
 import { createIndexingRouter } from './modules/indexing/routes.js';
 import { createIndexingService } from './modules/indexing/service.js';
+import { createCodeRouter } from './modules/parsing/routes.js';
+import { createCodeService } from './modules/parsing/service.js';
 import { createRepositoriesRouter } from './modules/repositories/routes.js';
 import { createRepositoriesService } from './modules/repositories/service.js';
 
@@ -86,6 +88,7 @@ export function createApp(deps: AppDependencies): Express {
   const auth = createAuthService({ env, db, redis, logger, github });
   const indexing = createIndexingService({ db, logger, queue: deps.indexQueue, github });
   const repositories = createRepositoriesService({ db, logger, github, indexing });
+  const code = createCodeService({ db });
   const discovery = createGithubDiscoveryService({
     github,
     findConnected: (userId, githubRepoIds) => repositories.findConnected(userId, githubRepoIds),
@@ -137,6 +140,7 @@ export function createApp(deps: AppDependencies): Express {
     '/repositories',
     createIndexingRouter({ indexing, requireRepositoryAccess, redis, logger }),
   );
+  api.use('/repositories', createCodeRouter({ code, requireRepositoryAccess }));
 
   app.use('/api/v1', api);
 

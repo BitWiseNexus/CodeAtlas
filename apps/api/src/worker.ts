@@ -46,6 +46,7 @@ const orchestrator = createIndexOrchestrator({
     maxFiles: env.INDEX_MAX_FILES,
     maxArchiveBytes: env.INDEX_MAX_ARCHIVE_BYTES,
   },
+  maxChunks: env.INDEX_MAX_CHUNKS,
 });
 
 const indexQueue = createIndexQueue({ redisUrl: env.REDIS_URL, logger });

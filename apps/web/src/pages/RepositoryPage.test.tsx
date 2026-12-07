@@ -1,5 +1,5 @@
 import type { Repository } from '@codeatlas/shared';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiClientError } from '../lib/api/client';
 import { fetchIndexRun, fetchIndexRuns, startIndexRun } from '../lib/api/indexing';
@@ -302,6 +302,33 @@ describe('RepositoryPage', () => {
     ).toBeInTheDocument();
   });
 
+  it('links to the files of an indexed repository, with what the index holds', async () => {
+    fetchRepositoryMock.mockResolvedValue({ ...READY, symbolCount: 1200, chunkCount: 3400 });
+    fetchRunsMock.mockResolvedValue([COMPLETED_RUN]);
+    fetchRunMock.mockResolvedValue(COMPLETED_DETAIL);
+    renderPage();
+
+    const code = within(await screen.findByRole('region', { name: 'Code' }));
+    expect(code.getByText('150 files · 1,200 symbols · 3,400 chunks')).toBeInTheDocument();
+    expect(code.getByRole('link', { name: 'Browse files' })).toHaveAttribute(
+      'href',
+      `/repos/${REPOSITORY.id}/files`,
+    );
+  });
+
+  it('offers no files before the first index or once access is revoked', async () => {
+    fetchRepositoryMock.mockResolvedValue({ ...REPOSITORY, latestRun: null });
+    const first = renderPage();
+    await screen.findByRole('heading', { name: /octocat\/Hello-World/ });
+    expect(screen.queryByRole('link', { name: 'Browse files' })).not.toBeInTheDocument();
+    first.queryClient.clear();
+    cleanup();
+
+    fetchRepositoryMock.mockResolvedValue({ ...READY, status: 'access_revoked' });
+    renderPage();
+    await screen.findByRole('heading', { name: /octocat\/Hello-World/ });
+    expect(screen.queryByRole('link', { name: 'Browse files' })).not.toBeInTheDocument();
+  });
   it('keeps the page usable when the run history cannot be loaded', async () => {
     fetchRepositoryMock.mockResolvedValue(READY);
     fetchRunMock.mockResolvedValue(COMPLETED_DETAIL);

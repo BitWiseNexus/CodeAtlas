@@ -43,6 +43,7 @@ describe('parseEnv', () => {
       INDEX_MAX_FILE_BYTES: 512 * 1024,
       INDEX_MAX_FILES: 20_000,
       INDEX_MAX_ARCHIVE_BYTES: 500 * 1024 * 1024,
+      INDEX_MAX_CHUNKS: 200_000,
       ...validEnv,
     });
   });

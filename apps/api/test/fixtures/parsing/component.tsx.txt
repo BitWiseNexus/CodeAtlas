@@ -1,0 +1,22 @@
+import { useState } from 'react';
+import { Button } from './Button';
+
+interface CounterProps {
+  start: number;
+  label?: string;
+}
+
+/** Counts clicks. */
+export function Counter({ start, label = 'Count' }: CounterProps) {
+  const [count, setCount] = useState(start);
+  return (
+    <div className="counter">
+      <span>
+        {label}: {count}
+      </span>
+      <Button onClick={() => setCount(count + 1)}>Add</Button>
+    </div>
+  );
+}
+
+export const Hidden = () => null;

@@ -1,0 +1,61 @@
+"""Models for the inventory."""
+
+import os
+from dataclasses import dataclass, field
+from typing import Optional as Maybe
+
+DEFAULT_LIMIT = 50
+_registry: dict = {}
+
+
+# Raised when stock runs out.
+class OutOfStock(Exception):
+    pass
+
+
+@dataclass
+class Item:
+    """One thing on a shelf.
+
+    Holds its name and how many are left.
+    """
+
+    name: str
+    count: int = 0
+    tags: list = field(default_factory=list)
+
+    def take(self, amount: int = 1) -> int:
+        """Removes some of the item."""
+        if amount > self.count:
+            raise OutOfStock(self.name)
+        self.count -= amount
+        return self.count
+
+    @property
+    def empty(self) -> bool:
+        return self.count == 0
+
+    def _reset(self):
+        self.count = 0
+
+    class Meta:
+        ordering = ["name"]
+
+        def describe(self):
+            return "items"
+
+
+async def load(path: str, limit: Maybe[int] = None) -> list:
+    def parse(line):
+        return Item(line.strip())
+
+    with open(os.path.join(path, "items.txt")) as handle:
+        return [parse(line) for line in handle][: limit or DEFAULT_LIMIT]
+
+
+def _private_helper():
+    return _registry
+
+
+if __name__ == "__main__":
+    print(load("."))

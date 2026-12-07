@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "node --watch-path=src --watch-path=../../packages/shared/dist --watch-preserve-output --import tsx src/server.ts",
     "dev:worker": "node --watch-path=src --watch-path=../../packages/shared/dist --watch-preserve-output --import tsx src/worker.ts",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('src/modules/parsing/queries', 'dist/modules/parsing/queries', { recursive: true })\"",
     "start": "node dist/server.js",
     "start:worker": "node dist/worker.js",
     "typecheck": "tsc --noEmit",
@@ -22,6 +22,7 @@
     "@octokit/rest": "^22.0.1",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
+    "@vscode/tree-sitter-wasm": "0.3.1",
     "bullmq": "^6.7.12",
     "cookie": "^2.0.2",
     "cors": "^2.8.6",
@@ -30,6 +31,7 @@
     "ioredis": "^6.1.1",
     "pino": "^10.4.0",
     "tar-stream": "^3.3.0",
+    "web-tree-sitter": "0.27.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {

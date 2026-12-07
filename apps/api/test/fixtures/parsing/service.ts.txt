@@ -1,0 +1,83 @@
+import { randomUUID } from 'node:crypto';
+import type { Logger } from './logger';
+import * as store from './store';
+
+// Limits shared by everything in this file.
+export const MAX_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 250;
+
+export interface Task {
+  id: string;
+  title: string;
+}
+
+export type TaskFilter = (task: Task) => boolean;
+
+export enum Priority {
+  Low,
+  High,
+}
+
+/**
+ * Looks after tasks.
+ * Second line of the description.
+ */
+@Injectable()
+export class TaskService {
+  private readonly cache = new Map<string, Task>();
+
+  constructor(private readonly logger: Logger) {}
+
+  /** Creates a task and remembers it. */
+  async create(title: string): Promise<Task> {
+    const task = { id: randomUUID(), title };
+    this.cache.set(task.id, task);
+    await store.save(task);
+    return task;
+  }
+
+  private forget(id: string): void {
+    this.cache.delete(id);
+  }
+
+  #audit(): void {}
+}
+
+// Plain line comment above a function.
+// It has two lines.
+export const byTitle = (title: string): TaskFilter => (task) => task.title === title;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    function tick() {
+      resolve();
+    }
+    setTimeout(tick, ms);
+  });
+}
+
+export default async function retry<T>(work: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await work();
+    } catch (error) {
+      if (attempt >= MAX_ATTEMPTS) {
+        throw error;
+      }
+      await delay(RETRY_DELAY_MS);
+    }
+  }
+}
+
+namespace Internal {
+  export function reset(): void {}
+  function hidden(): void {}
+}
+
+const handlers = {
+  onDone() {},
+};
+
+function helper(): void {}
+
+export { helper, Internal };

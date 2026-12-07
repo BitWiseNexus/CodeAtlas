@@ -13,6 +13,7 @@ export const errorCodeSchema = z.enum([
   'NOT_FOUND',
   'CONFLICT',
   'PAYLOAD_TOO_LARGE',
+  'UNSUPPORTED',
   'RATE_LIMITED',
   'INTERNAL_ERROR',
   'GITHUB_UNAVAILABLE',

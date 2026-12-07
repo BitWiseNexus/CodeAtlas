@@ -1,0 +1,19 @@
+status: parsed
+lines: 22
+symbols:
+  interface CounterProps [4-7] internal
+      signature: interface CounterProps
+  function Counter [10-20] exported
+      signature: function Counter({ start, label = 'Count' }: CounterProps)
+      doc: "Counts clicks."
+  function Hidden [22-22] exported
+      signature: const Hidden = () =>
+chunks:
+  module_preamble [1-8]
+  function [9-21] Counter
+      // Symbol: Counter (exported function)
+      // Signature: function Counter({ start, label = 'Count' }: CounterProps)
+      // Uses: useState, setCount, Button
+  function [22-22] Hidden
+      // Symbol: Hidden (exported function)
+      // Signature: const Hidden = () =>

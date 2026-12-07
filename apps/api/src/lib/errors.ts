@@ -83,3 +83,8 @@ export function githubUnavailable(cause?: unknown): AppError {
 export function serviceUnavailable(message: string, cause?: unknown): AppError {
   return new AppError('SERVICE_UNAVAILABLE', 503, message, { cause });
 }
+
+/** The request is well-formed, but what it asks for cannot be done for this resource. */
+export function unsupported(message: string): AppError {
+  return new AppError('UNSUPPORTED', 422, message);
+}

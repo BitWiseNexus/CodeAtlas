@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -7,6 +7,7 @@ import type { ParseStatus, Prisma } from '../../generated/prisma/client.js';
 import { recordActivity } from '../../lib/activity.js';
 import type { Db } from '../../lib/db.js';
 import { AppError } from '../../lib/errors.js';
+import { uuidv7 } from '../../lib/ids.js';
 import type { Logger } from '../../lib/logger.js';
 import {
   InstallationNotFoundError,
@@ -20,6 +21,7 @@ import {
   type ArchiveLimits,
   type SnapshotFile,
 } from './archive.js';
+import { CHUNKER_VERSION, parseFile, type ParsedFile } from '../parsing/index.js';
 import { detectLanguage, inspectContent } from './filter.js';
 import { failRun, RUN_ERROR_MESSAGES } from './runs.js';
 
@@ -28,8 +30,12 @@ export const TEMP_DIRECTORY_PREFIX = 'codeatlas-index-';
 
 /** How often, at most, progress is written to the run while files stream past. */
 const PROGRESS_INTERVAL_MS = 500;
-/** Rows per statement when writing files. */
+/** Rows per statement when writing files, symbols and chunks. */
 const BATCH_SIZE = 500;
+/** Chunk text per statement, at most: chunks can be long, and 500 long ones are too much at once. */
+const WRITE_BATCH_CHARACTERS = 4_000_000;
+/** Used when the caller sets no limit of its own (tests). */
+const DEFAULT_MAX_CHUNKS = 200_000;
 
 /**
  * The attempt failed for a reason that may pass (GitHub unreachable, for example). The
@@ -62,11 +68,63 @@ interface FileState {
   skipReason: string | null;
 }
 
+/** A file of the snapshot with where its content lies while the run lasts. */
+interface SnapshotState extends FileState {
+  localPath: string | null;
+}
+
+/** What is known of a file from the previous index. */
+interface PreviousFile {
+  blobSha: string;
+  parseStatus: ParseStatus;
+}
+
+/**
+ * Whether a file's symbols and chunks have to be built: it is new, its content changed,
+ * it was never parsed (or not successfully), or the chunking rules changed since.
+ */
+function needsParsing(
+  state: FileState,
+  previous: PreviousFile | undefined,
+  rechunkAll: boolean,
+): boolean {
+  if (state.parseStatus === 'skipped') {
+    return false;
+  }
+  if (previous === undefined || rechunkAll) {
+    return true;
+  }
+  return (
+    previous.blobSha !== state.blobSha ||
+    (previous.parseStatus !== 'parsed' && previous.parseStatus !== 'fallback')
+  );
+}
+
+/** Where the parsed form of a snapshot file is kept between the parsing stage and the write. */
+function parsedPath(localPath: string): string {
+  return `${localPath}.parsed`;
+}
+
+interface IndexTotals {
+  changed: number;
+  indexable: number;
+  /** Files whose symbols and chunks were rebuilt in this run. */
+  parsedFiles: number;
+  /** Of those, files a parser exists for and failed on, and files nothing could be made of. */
+  parserFailures: number;
+  parseErrors: number;
+  redactions: number;
+  symbols: number;
+  chunks: number;
+}
+
 export interface IndexOrchestratorDependencies {
   db: Db;
   logger: Logger;
   github: Pick<GithubModule, 'getRepositorySource'>;
   limits: ArchiveLimits;
+  /** Most chunks a repository may have; more fails the run with `REPO_TOO_LARGE`. */
+  maxChunks?: number;
   /** Where snapshots are unpacked. Defaults to the operating system's temp directory. */
   tempRoot?: string;
 }
@@ -74,7 +132,7 @@ export interface IndexOrchestratorDependencies {
 export interface IndexOrchestrator {
   /**
    * Performs an index run: downloads the tracked branch's snapshot, decides which files
-   * to index and records them. Safe to call again for the same run; a run that is no
+   * to index, parses the ones that changed and records files, symbols and chunks. Safe to call again for the same run; a run that is no
    * longer active is left alone.
    *
    * Ends the run itself, as completed or failed. The one exception is a failure that may
@@ -120,6 +178,7 @@ function batches<T>(items: readonly T[]): T[][] {
 export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): IndexOrchestrator {
   const { db, logger, github, limits } = deps;
   const tempRoot = deps.tempRoot ?? os.tmpdir();
+  const maxChunks = deps.maxChunks ?? DEFAULT_MAX_CHUNKS;
 
   /** Writes to the run only while it is still running; otherwise the work is abandoned. */
   async function updateRun(runId: string, data: Prisma.IndexRunUpdateManyMutationInput) {
@@ -164,8 +223,8 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
   async function filterSnapshot(
     snapshot: readonly SnapshotFile[],
     onProgress: (done: number) => void,
-  ): Promise<FileState[]> {
-    const states: FileState[] = [];
+  ): Promise<SnapshotState[]> {
+    const states: SnapshotState[] = [];
     for (const file of snapshot) {
       let skipReason: string | null = file.skipReason;
       let lineCount = 0;
@@ -180,25 +239,94 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
         sizeBytes: file.sizeBytes,
         lineCount,
         blobSha: file.blobSha,
-        // Nothing is parsed yet; accepted files wait for the parsing stage.
+        // Accepted files are `pending` until the parsing stage has dealt with them.
         parseStatus: skipReason === null ? 'pending' : 'skipped',
         skipReason,
+        localPath: skipReason === null ? file.localPath : null,
       });
       onProgress(states.length);
     }
     return states;
   }
 
+  /** Parses one file. A failure here is a bug in the parsing code; it costs that file, not the run. */
+  async function parseQuietly(state: SnapshotState): Promise<ParsedFile | null> {
+    if (state.localPath === null) {
+      return null;
+    }
+    try {
+      return await parseFile(state.path, await readFile(state.localPath));
+    } catch {
+      return null;
+    }
+  }
+
   /**
-   * Makes the `files` table match the snapshot and ends the run, in one transaction, so a
-   * reader never sees half of an index. Rows of unchanged files keep their IDs.
+   * Parses every file that needs it and leaves the result next to the file, replacing it,
+   * so that the write that follows is short and holds no more than one file in memory.
+   * Nothing is written to the database here.
+   */
+  async function parseSnapshot(
+    repositoryId: string,
+    rechunkAll: boolean,
+    states: readonly SnapshotState[],
+    onProgress: (done: number) => void,
+  ): Promise<void> {
+    const previous = new Map(
+      (
+        await db.file.findMany({
+          where: { repositoryId },
+          select: { path: true, blobSha: true, parseStatus: true },
+        })
+      ).map((row) => [row.path, row]),
+    );
+
+    let done = 0;
+    let chunks = 0;
+    for (const state of states) {
+      if (state.localPath !== null && needsParsing(state, previous.get(state.path), rechunkAll)) {
+        const parsed = await parseQuietly(state);
+        chunks += parsed?.chunks.length ?? 0;
+        if (chunks > maxChunks) {
+          throw new RunFailure('REPO_TOO_LARGE');
+        }
+        await writeFile(parsedPath(state.localPath), JSON.stringify(parsed));
+        await rm(state.localPath, { force: true });
+      }
+      done += 1;
+      onProgress(done);
+    }
+  }
+
+  /** The parsed form of a file: from the parsing stage, or made now if that stage skipped it. */
+  async function loadParsed(state: SnapshotState): Promise<ParsedFile | null> {
+    if (state.localPath === null) {
+      return null;
+    }
+    let stored: string;
+    try {
+      stored = await readFile(parsedPath(state.localPath), 'utf8');
+    } catch {
+      // The file's record changed between the parsing stage and this write.
+      return parseQuietly(state);
+    }
+    // Written by this run a moment ago, in a directory only this run uses.
+    return JSON.parse(stored) as ParsedFile | null;
+  }
+
+  /**
+   * Makes the index match the snapshot and ends the run, in one transaction, so a reader
+   * never sees half of an index: `files` rows are added, updated and removed (unchanged
+   * files keep their IDs), and the symbols and chunks of every file that needed parsing
+   * are replaced.
    */
   async function persist(
     runId: string,
     repositoryId: string,
     headCommitSha: string,
-    states: readonly FileState[],
-  ): Promise<{ changed: number; indexable: number }> {
+    rechunkAll: boolean,
+    states: readonly SnapshotState[],
+  ): Promise<IndexTotals> {
     return db.$transaction(
       async (tx) => {
         const existing = new Map(
@@ -209,8 +337,6 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
                 id: true,
                 path: true,
                 language: true,
-                sizeBytes: true,
-                lineCount: true,
                 blobSha: true,
                 parseStatus: true,
                 skipReason: true,
@@ -219,9 +345,24 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
           ).map((row) => [row.path, row]),
         );
 
-        const created: FileState[] = [];
-        const updated: { id: string; state: FileState }[] = [];
+        /** What is stored of a file: everything but where its content lies during the run. */
+        const record = (state: SnapshotState): FileState => ({
+          path: state.path,
+          language: state.language,
+          sizeBytes: state.sizeBytes,
+          lineCount: state.lineCount,
+          blobSha: state.blobSha,
+          parseStatus: state.parseStatus,
+          skipReason: state.skipReason,
+        });
+        const created: SnapshotState[] = [];
+        const updated: { id: string; state: SnapshotState }[] = [];
         const unchangedIds: string[] = [];
+        /** Files whose symbols and chunks are rebuilt, with the ID of their row once known. */
+        const targets: { id: string; state: SnapshotState }[] = [];
+        /** Rows that may have symbols and chunks from before which no longer apply. */
+        const staleIds: string[] = [];
+
         for (const state of states) {
           const row = existing.get(state.path);
           if (row === undefined) {
@@ -231,6 +372,7 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
           existing.delete(state.path);
           const skippedBefore = row.parseStatus === 'skipped';
           const skippedNow = state.parseStatus === 'skipped';
+          const reparse = needsParsing(state, row, rechunkAll);
           if (
             row.blobSha !== state.blobSha ||
             skippedBefore !== skippedNow ||
@@ -241,26 +383,136 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
           } else {
             unchangedIds.push(row.id);
           }
+          if (reparse) {
+            targets.push({ id: row.id, state });
+          }
+          if (reparse || (skippedNow && !skippedBefore)) {
+            staleIds.push(row.id);
+          }
         }
         // Whatever is left was in the previous index and is not in this snapshot.
         const removedIds = [...existing.values()].map((row) => row.id);
 
         for (const batch of batches(removedIds)) {
+          // Their symbols and chunks go with them.
           await tx.file.deleteMany({ where: { id: { in: batch } } });
         }
+        for (const batch of batches(staleIds)) {
+          await tx.codeChunk.deleteMany({ where: { fileId: { in: batch } } });
+          await tx.codeSymbol.deleteMany({ where: { fileId: { in: batch } } });
+        }
         for (const batch of batches(created)) {
-          await tx.file.createMany({
-            data: batch.map((state) => ({ ...state, repositoryId, lastIndexRunId: runId })),
+          const rows = await tx.file.createManyAndReturn({
+            data: batch.map((state) => ({
+              ...record(state),
+              repositoryId,
+              lastIndexRunId: runId,
+            })),
+            select: { id: true, path: true },
           });
+          const ids = new Map(rows.map((row) => [row.path, row.id]));
+          for (const state of batch) {
+            const id = ids.get(state.path);
+            if (id !== undefined && state.parseStatus !== 'skipped') {
+              targets.push({ id, state });
+            }
+          }
         }
         for (const { id, state } of updated) {
-          await tx.file.update({ where: { id }, data: { ...state, lastIndexRunId: runId } });
+          await tx.file.update({
+            where: { id },
+            data: { ...record(state), lastIndexRunId: runId },
+          });
         }
         for (const batch of batches(unchangedIds)) {
           await tx.file.updateMany({
             where: { id: { in: batch } },
             data: { lastIndexRunId: runId },
           });
+        }
+
+        // Symbols and chunks, written a batch at a time. A symbol's ID is made here because
+        // its children and its chunks refer to it within the same batch.
+        let symbolRows: Prisma.CodeSymbolCreateManyInput[] = [];
+        let chunkRows: Prisma.CodeChunkCreateManyInput[] = [];
+        let pendingCharacters = 0;
+        let outcomes = new Map<ParseStatus, string[]>();
+        const flush = async () => {
+          if (symbolRows.length > 0) {
+            await tx.codeSymbol.createMany({ data: symbolRows });
+          }
+          if (chunkRows.length > 0) {
+            await tx.codeChunk.createMany({ data: chunkRows });
+          }
+          for (const [parseStatus, ids] of outcomes) {
+            await tx.file.updateMany({ where: { id: { in: ids } }, data: { parseStatus } });
+          }
+          symbolRows = [];
+          chunkRows = [];
+          pendingCharacters = 0;
+          outcomes = new Map();
+        };
+
+        let parserFailures = 0;
+        let parseErrors = 0;
+        let redactions = 0;
+        for (const { id: fileId, state } of targets) {
+          const parsed = await loadParsed(state);
+          const status: ParseStatus = parsed === null ? 'error' : parsed.parseStatus;
+          outcomes.set(status, [...(outcomes.get(status) ?? []), fileId]);
+          if (parsed === null) {
+            parseErrors += 1;
+            continue;
+          }
+          parserFailures += parsed.parserFailed ? 1 : 0;
+          redactions += parsed.redactions;
+
+          const symbolIds = parsed.symbols.map(() => uuidv7());
+          parsed.symbols.forEach((symbol, position) => {
+            symbolRows.push({
+              id: symbolIds[position],
+              repositoryId,
+              fileId,
+              parentSymbolId: symbol.parent === null ? null : (symbolIds[symbol.parent] ?? null),
+              name: symbol.name,
+              qualifiedName: symbol.qualifiedName,
+              kind: symbol.kind,
+              signature: symbol.signature,
+              docstring: symbol.docstring,
+              startLine: symbol.startLine,
+              endLine: symbol.endLine,
+              isExported: symbol.isExported,
+            });
+          });
+          for (const chunk of parsed.chunks) {
+            chunkRows.push({
+              repositoryId,
+              fileId,
+              symbolId: chunk.symbol === null ? null : (symbolIds[chunk.symbol] ?? null),
+              chunkType: chunk.chunkType,
+              content: chunk.content,
+              contextHeader: chunk.contextHeader,
+              startLine: chunk.startLine,
+              endLine: chunk.endLine,
+              tokenEstimate: chunk.tokenEstimate,
+              contentHash: chunk.contentHash,
+            });
+            pendingCharacters += chunk.content.length;
+          }
+          if (
+            symbolRows.length + chunkRows.length >= BATCH_SIZE ||
+            pendingCharacters >= WRITE_BATCH_CHARACTERS
+          ) {
+            await flush();
+          }
+        }
+        await flush();
+
+        const symbols = await tx.codeSymbol.count({ where: { repositoryId } });
+        const chunks = await tx.codeChunk.count({ where: { repositoryId } });
+        if (chunks > maxChunks) {
+          // Nothing of this run is kept; the previous index stays as it was.
+          throw new RunFailure('REPO_TOO_LARGE');
         }
 
         const changed = created.length + updated.length + removedIds.length;
@@ -288,16 +540,39 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
         });
         await tx.repository.update({
           where: { id: repositoryId },
-          data: { indexedCommitSha: headCommitSha, lastIndexedAt: now, fileCount: indexable },
+          data: {
+            indexedCommitSha: headCommitSha,
+            lastIndexedAt: now,
+            fileCount: indexable,
+            symbolCount: symbols,
+            chunkCount: chunks,
+            chunkerVersion: CHUNKER_VERSION,
+          },
         });
         await recordActivity(tx, {
           repositoryId,
           type: 'index.completed',
-          data: { runId, headCommitSha, filesTotal: states.length, filesChanged: changed },
+          data: {
+            runId,
+            headCommitSha,
+            filesTotal: states.length,
+            filesChanged: changed,
+            symbols,
+            chunks,
+          },
         });
-        return { changed, indexable };
+        return {
+          changed,
+          indexable,
+          parsedFiles: targets.length,
+          parserFailures,
+          parseErrors,
+          redactions,
+          symbols,
+          chunks,
+        };
       },
-      { maxWait: 10_000, timeout: 5 * 60 * 1000 },
+      { maxWait: 10_000, timeout: 15 * 60 * 1000 },
     );
   }
 
@@ -376,13 +651,19 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
         });
         await progress.settle();
 
-        await updateRun(runId, { stage: 'finalizing', filesProcessed: states.length });
-        const { changed, indexable } = await persist(runId, repository.id, headCommitSha, states);
+        // A change to the chunking rules means every file is cut anew, changed or not.
+        const rechunkAll = repository.chunkerVersion !== CHUNKER_VERSION;
+        await updateRun(runId, { stage: 'parsing', filesProcessed: 0 });
+        await parseSnapshot(repository.id, rechunkAll, states, (done) => {
+          progress.report(done);
+        });
+        await progress.settle();
 
-        log.info(
-          { files: states.length, indexable, changed, headCommitSha },
-          'index run completed',
-        );
+        await updateRun(runId, { stage: 'finalizing', filesProcessed: states.length });
+        const totals = await persist(runId, repository.id, headCommitSha, rechunkAll, states);
+
+        // Numbers only: what the files are called and what they contain stays out of the log.
+        log.info({ files: states.length, headCommitSha, ...totals }, 'index run completed');
       } catch (error) {
         if (error instanceof RunGoneError) {
           log.info('index run was ended or its repository disconnected; abandoning it');

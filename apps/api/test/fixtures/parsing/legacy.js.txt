@@ -1,0 +1,36 @@
+'use strict';
+
+const fs = require('fs');
+
+/**
+ * Reads a JSON file.
+ */
+function readJson(file) {
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+class Cache {
+  static shared = new Cache();
+  items = new Map();
+
+  get(key) {
+    return this.items.get(key);
+  }
+
+  onChange = (key) => {
+    this.items.delete(key);
+  };
+}
+
+var writeJson = function (file, value) {
+  fs.writeFileSync(file, JSON.stringify(value));
+};
+
+function unused() {}
+
+exports.version = '1.0.0';
+exports.clear = function () {
+  Cache.shared.items.clear();
+};
+
+module.exports = { readJson, Cache, write: writeJson };

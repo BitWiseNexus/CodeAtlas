@@ -4,6 +4,7 @@ import { createBrowserRouter, Navigate, RouterProvider, type RouteObject } from 
 import { AppLayout } from './components/AppLayout';
 import { RequireAuth } from './features/auth/RequireAuth';
 import { createQueryClient } from './lib/queryClient';
+import { FilesPage } from './pages/FilesPage';
 import { LoginPage } from './pages/LoginPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { RepositoriesPage } from './pages/RepositoriesPage';
@@ -23,6 +24,10 @@ const routes: RouteObject[] = [
           { path: '/repos', element: <RepositoriesPage /> },
           { path: '/repos/:repositoryId', element: <RepositoryPage /> },
         ],
+      },
+      {
+        element: <AppLayout wide />,
+        children: [{ path: '/repos/:repositoryId/files', element: <FilesPage /> }],
       },
     ],
   },

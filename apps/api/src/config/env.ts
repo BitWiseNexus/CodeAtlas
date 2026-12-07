@@ -63,6 +63,8 @@ const envSchema = z.object({
     .min(1024 * 1024)
     .max(10 * 1024 * 1024 * 1024)
     .default(500 * 1024 * 1024),
+  /** A repository that yields more chunks than this fails with `REPO_TOO_LARGE`. */
+  INDEX_MAX_CHUNKS: z.coerce.number().int().min(1).max(5_000_000).default(200_000),
 });
 
 export type Env = z.infer<typeof envSchema>;

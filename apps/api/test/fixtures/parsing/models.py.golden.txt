@@ -1,0 +1,46 @@
+status: parsed
+lines: 61
+symbols:
+  variable DEFAULT_LIMIT [7-7] exported
+      signature: DEFAULT_LIMIT = 50
+  variable _registry [8-8] internal
+      signature: _registry: dict = {}
+  class OutOfStock [12-13] exported
+      signature: class OutOfStock(Exception)
+      doc: "Raised when stock runs out."
+  class Item [16-45] exported
+      signature: class Item
+      doc: "One thing on a shelf.\n\nHolds its name and how many are left."
+  method Item.take [27-32] exported
+      signature: def take(self, amount: int = 1) -> int
+      doc: "Removes some of the item."
+  method Item.empty [34-36] exported
+      signature: def empty(self) -> bool
+  method Item._reset [38-39] internal
+      signature: def _reset(self)
+  class Item.Meta [41-45] exported
+      signature: class Meta
+  method Item.Meta.describe [44-45] exported
+      signature: def describe(self)
+  function load [48-53] exported
+      signature: async def load(path: str, limit: Maybe[int] = None) -> list
+  function _private_helper [56-57] internal
+      signature: def _private_helper()
+chunks:
+  module_preamble [1-10]
+  class [11-15] OutOfStock
+      // Symbol: OutOfStock (exported class)
+      // Signature: class OutOfStock(Exception)
+  class [16-47] Item
+      // Symbol: Item (exported class)
+      // Signature: class Item
+      // Uses: field, OutOfStock, dataclass
+  function [48-55] load
+      // Symbol: load (exported function)
+      // Signature: async def load(path: str, limit: Maybe[int] = None) -> list
+      // Uses: Item, line.strip, open, os.path.join, parse, os, Maybe
+  function [56-59] _private_helper
+      // Symbol: _private_helper (function)
+      // Signature: def _private_helper()
+  module_preamble [60-61]
+      // Uses: print, load

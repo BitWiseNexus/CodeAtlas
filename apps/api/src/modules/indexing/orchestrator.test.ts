@@ -265,7 +265,8 @@ describe('a full index run', () => {
           file.path === 'docs/latest'
             ? '../README.md'.length
             : Buffer.byteLength(SNAPSHOT[file.path] ?? ''),
-        parseStatus: skip === null ? 'pending' : 'skipped',
+        // Parsed where CodeAtlas has a grammar; chunked as text otherwise.
+        parseStatus: skip !== null ? 'skipped' : file.path.endsWith('.ts') ? 'parsed' : 'fallback',
         skipReason: skip,
       })),
     );
@@ -282,7 +283,14 @@ describe('a full index run', () => {
       { type: 'repository.connected', data: { via: 'installation' }, userId: repository.userId },
       {
         type: 'index.completed',
-        data: { runId, headCommitSha: headSha, filesTotal: TOTAL, filesChanged: TOTAL },
+        data: {
+          runId,
+          headCommitSha: headSha,
+          filesTotal: TOTAL,
+          filesChanged: TOTAL,
+          symbols: 1,
+          chunks: INDEXABLE.length,
+        },
         userId: null,
       },
     ]);
@@ -417,7 +425,7 @@ describe('indexing again', () => {
     });
     const after = new Map((await filesOf(repositoryId)).map((file) => [file.path, file]));
     expect(after.has('LICENSE')).toBe(false);
-    expect(after.get('src/new.ts')).toMatchObject({ parseStatus: 'pending', lineCount: 1 });
+    expect(after.get('src/new.ts')).toMatchObject({ parseStatus: 'parsed', lineCount: 1 });
 
     // Unchanged: the very same row.
     expect(after.get('README.md')?.id).toBe(before.get('README.md')?.id);

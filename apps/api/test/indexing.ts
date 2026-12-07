@@ -76,6 +76,7 @@ export function createTestOrchestrator(
   options: {
     tempRoot: string;
     limits?: Partial<ArchiveLimits>;
+    maxChunks?: number;
     logger?: Logger;
     /** Replaces the module's way of opening a repository, to interfere with a run. */
     getRepositorySource?: GithubModule['getRepositorySource'];
@@ -91,6 +92,7 @@ export function createTestOrchestrator(
         options.getRepositorySource ?? ((target) => module.getRepositorySource(target)),
     },
     limits: { ...TEST_LIMITS, ...options.limits },
+    ...(options.maxChunks === undefined ? {} : { maxChunks: options.maxChunks }),
     tempRoot: options.tempRoot,
   });
 }

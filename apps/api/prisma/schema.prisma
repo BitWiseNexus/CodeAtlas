@@ -127,6 +127,8 @@ model Repository {
   installation   GithubInstallation? @relation(fields: [installationId], references: [id], onDelete: SetNull)
   indexRuns      IndexRun[]
   files          File[]
+  symbols        CodeSymbol[]
+  chunks         CodeChunk[]
   activityEvents ActivityEvent[]
 
   @@unique([userId, githubRepoId])
@@ -233,13 +235,103 @@ model File {
   createdAt        DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
-  lastIndexRun IndexRun?  @relation(fields: [lastIndexRunId], references: [id], onDelete: SetNull)
+  repository   Repository   @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  lastIndexRun IndexRun?    @relation(fields: [lastIndexRunId], references: [id], onDelete: SetNull)
+  symbols      CodeSymbol[]
+  chunks       CodeChunk[]
 
   @@unique([repositoryId, path])
   @@index([repositoryId, language])
   @@index([lastIndexRunId])
   @@map("files")
+}
+
+enum SymbolKind {
+  function
+  method
+  class
+  interface
+  type_alias
+  enum
+  variable
+  module
+
+  @@map("symbol_kind")
+}
+
+enum ChunkType {
+  function
+  method
+  class
+  class_header
+  module_preamble
+  block
+  doc
+  text
+
+  @@map("chunk_type")
+}
+
+/// A named definition found in a parsed file. The model is not called `Symbol` because
+/// that is a JavaScript global.
+model CodeSymbol {
+  id             String     @id @default(uuid(7)) @db.Uuid
+  repositoryId   String     @map("repository_id") @db.Uuid
+  fileId         String     @map("file_id") @db.Uuid
+  /// The class or namespace this symbol is a member of.
+  parentSymbolId String?    @map("parent_symbol_id") @db.Uuid
+  name           String
+  /// The name with its enclosing symbols, e.g. `AuthService.login`.
+  qualifiedName  String     @map("qualified_name")
+  kind           SymbolKind
+  /// The declaration without its body.
+  signature      String?
+  docstring      String?
+  /// 1-based, inclusive.
+  startLine      Int        @map("start_line")
+  endLine        Int        @map("end_line")
+  isExported     Boolean    @map("is_exported")
+
+  repository Repository   @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  file       File         @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  parent     CodeSymbol?  @relation("SymbolParent", fields: [parentSymbolId], references: [id], onDelete: Cascade)
+  children   CodeSymbol[] @relation("SymbolParent")
+  chunks     CodeChunk[]
+
+  @@index([fileId])
+  @@index([repositoryId, name])
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@index([parentSymbolId])
+  @@map("symbols")
+}
+
+/// The unit of retrieval: a contiguous range of lines of one file, stored as text after
+/// secret redaction. Vector and full-text columns arrive with embeddings.
+model CodeChunk {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  repositoryId  String    @map("repository_id") @db.Uuid
+  fileId        String    @map("file_id") @db.Uuid
+  symbolId      String?   @map("symbol_id") @db.Uuid
+  chunkType     ChunkType @map("chunk_type")
+  /// Exactly the lines `startLine` to `endLine` of the file.
+  content       String
+  /// Where the chunk is from and what it is; prepended when the chunk is embedded.
+  contextHeader String    @map("context_header")
+  startLine     Int       @map("start_line")
+  endLine       Int       @map("end_line")
+  tokenEstimate Int       @map("token_estimate")
+  /// SHA-256 of the context header and the content.
+  contentHash   String    @map("content_hash")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  repository Repository  @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  file       File        @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  symbol     CodeSymbol? @relation(fields: [symbolId], references: [id], onDelete: SetNull)
+
+  @@index([fileId, startLine])
+  @@index([repositoryId, contentHash])
+  @@index([symbolId])
+  @@map("code_chunks")
 }
 
 /// Append-only feed of things that happened to a repository.
