@@ -1,4 +1,5 @@
 import type {
+  AiUsage,
   FileContent,
   FileDependencies,
   FileDependents,
@@ -9,6 +10,8 @@ import type {
   IndexRun,
   IndexRunDetail,
   Repository,
+  SearchResponse,
+  SearchResult,
   SymbolDetail,
   SymbolMatch,
   SymbolSummary,
@@ -45,6 +48,9 @@ export const QUEUED_RUN: IndexRun = {
   filesTotal: 0,
   filesProcessed: 0,
   filesChanged: 0,
+  chunksTotal: 0,
+  chunksEmbedded: 0,
+  waitingUntil: null,
   errorCode: null,
   errorMessage: null,
   createdAt: '2026-12-06T10:00:00.000Z',
@@ -60,6 +66,16 @@ export const RUNNING_RUN: IndexRun = {
   filesTotal: 200,
   filesProcessed: 50,
   startedAt: '2026-12-06T10:00:01.000Z',
+};
+
+/** The index is stored; its chunks are being embedded. */
+export const EMBEDDING_RUN: IndexRun = {
+  ...RUNNING_RUN,
+  stage: 'embedding',
+  filesProcessed: 200,
+  filesChanged: 200,
+  chunksTotal: 400,
+  chunksEmbedded: 120,
 };
 
 export const COMPLETED_RUN: IndexRun = {
@@ -368,4 +384,64 @@ export const FILE_DEPENDENTS: FileDependents = {
   depth: 1,
   files: [{ file: MAIN_FILE, distance: 1 }],
   truncated: false,
+};
+
+// ── Search ──────────────────────────────────────────────────────────────────
+
+/** A result inside a symbol, found by meaning and by words. */
+export const GREETER_RESULT: SearchResult = {
+  chunkId: '0193a5c2-7b1e-7c3a-9f00-0000000000e1',
+  fileId: FILE_ID,
+  path: 'src/service.ts',
+  language: 'TypeScript',
+  startLine: 3,
+  endLine: 9,
+  symbol: { id: GREETER_ID, qualifiedName: 'Greeter', kind: 'class' },
+  snippet: 'export class Greeter {\n  greet(): string {\n    return helper(this.name);',
+  snippetStartLine: 4,
+  score: 0.0325,
+  matchedBy: ['vector', 'lexical'],
+};
+
+/** A result outside any symbol, whose text looks like markup. */
+export const README_RESULT: SearchResult = {
+  chunkId: '0193a5c2-7b1e-7c3a-9f00-0000000000e2',
+  fileId: README_ID,
+  path: 'README.md',
+  language: 'Markdown',
+  startLine: 1,
+  endLine: 3,
+  symbol: null,
+  snippet: '# Hello\n\n<img src=x onerror=alert(1)> greets people',
+  snippetStartLine: 1,
+  score: 0.0164,
+  matchedBy: ['lexical'],
+};
+
+export const SEARCH_RESPONSE: SearchResponse = {
+  data: [GREETER_RESULT, README_RESULT],
+  meta: { mode: 'hybrid', semantic: 'used', embeddedChunks: 1234, totalChunks: 1234 },
+};
+
+export const AI_USAGE: AiUsage = {
+  configured: true,
+  resetsAt: '2026-12-08T08:00:00.000Z',
+  roles: [
+    {
+      role: 'fast',
+      model: 'gemini-3.5-flash-lite',
+      requestsToday: 0,
+      tokensToday: 0,
+      limits: { requestsPerMinute: 15, tokensPerMinute: 250_000, requestsPerDay: 500 },
+      blockedUntil: null,
+    },
+    {
+      role: 'embedding',
+      model: 'gemini-embedding-2',
+      requestsToday: 412,
+      tokensToday: 98_000,
+      limits: { requestsPerMinute: 100, tokensPerMinute: 30_000, requestsPerDay: 1000 },
+      blockedUntil: null,
+    },
+  ],
 };

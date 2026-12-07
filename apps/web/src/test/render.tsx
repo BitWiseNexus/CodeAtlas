@@ -27,14 +27,19 @@ export function renderWithQueryClient(ui: ReactElement) {
 /**
  * Renders a set of routes at `initialPath` with an in-memory router and the application's
  * real query client configuration (retries off), for tests that involve navigation.
+ * `initialState` is what the history entry of that first page carries.
  */
-export function renderRoutes(routes: RouteObject[], initialPath: string) {
+export function renderRoutes(routes: RouteObject[], initialPath: string, initialState?: unknown) {
   const queryClient = createQueryClient();
   queryClient.setDefaultOptions({
     queries: { ...queryClient.getDefaultOptions().queries, retry: false },
     mutations: { retry: false },
   });
-  const router = createMemoryRouter(routes, { initialEntries: [initialPath] });
+  const router = createMemoryRouter(routes, {
+    initialEntries: [
+      initialState === undefined ? initialPath : { pathname: initialPath, state: initialState },
+    ],
+  });
 
   render(
     <QueryClientProvider client={queryClient}>

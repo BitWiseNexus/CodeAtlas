@@ -293,6 +293,8 @@ describe('a full index run', () => {
           // `src/index.ts` imports `add` from `src/math.ts` and calls it.
           dependencies: 1,
           references: 1,
+          // No AI service is configured here, so nothing was embedded.
+          embedded: 0,
         },
         userId: null,
       },

@@ -1,6 +1,7 @@
 import express, { type Express } from 'express';
 import { pino } from 'pino';
 import { inject } from 'vitest';
+import type { AiProvider } from '../src/ai/types.js';
 import { createApp } from '../src/app.js';
 import { parseEnv, type Env } from '../src/config/env.js';
 import type { IndexJob, IndexQueue } from '../src/jobs/queues.js';
@@ -94,11 +95,15 @@ export interface TestContextOptions {
   fetch?: typeof fetch;
   /** Replaces the silent logger, for tests that inspect what is logged. */
   logger?: Logger;
+  /** Stand-in for the AI service; see `createFakeAiProvider`. Without one, AI is off. */
+  aiProvider?: AiProvider;
+  /** Extra environment variables, e.g. AI limits a test wants to reach. */
+  env?: Record<string, string>;
 }
 
 /** Builds the real application wired to the test database and Redis. */
 export async function createTestContext(options: TestContextOptions = {}): Promise<TestContext> {
-  const env = testEnv();
+  const env = testEnv(options.env);
   const logger = options.logger ?? pino({ level: 'silent' });
   const db = createDb(env.DATABASE_URL);
   const redis = createRedis(env.REDIS_URL, logger);
@@ -118,6 +123,7 @@ export async function createTestContext(options: TestContextOptions = {}): Promi
       redis,
       indexQueue: queue,
       fetch: options.fetch ?? noGithub,
+      ...(options.aiProvider === undefined ? {} : { aiProvider: options.aiProvider }),
     }),
     close: async () => {
       await db.$disconnect();

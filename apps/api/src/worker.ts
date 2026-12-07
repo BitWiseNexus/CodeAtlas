@@ -1,5 +1,12 @@
+import { createAiFromEnv } from './ai/index.js';
 import { EnvValidationError, loadEnv, type Env } from './config/env.js';
-import { createIndexQueue, createIndexWorker } from './jobs/queues.js';
+import { createEmbedChunksProcessor } from './jobs/processors/embedChunks.js';
+import {
+  createEmbeddingQueue,
+  createEmbeddingWorker,
+  createIndexQueue,
+  createIndexWorker,
+} from './jobs/queues.js';
 import { tokenCipherFromEnv } from './lib/crypto.js';
 import { createDb } from './lib/db.js';
 import { createLogger } from './lib/logger.js';
@@ -37,6 +44,10 @@ const github = createGithubModule({
   fetch: globalThis.fetch,
 });
 
+// Without a key nothing is embedded: runs end once the index is stored.
+const ai = createAiFromEnv({ env, db, redis, logger });
+const embeddingQueue = createEmbeddingQueue({ redisUrl: env.REDIS_URL, logger });
+
 const orchestrator = createIndexOrchestrator({
   db,
   logger,
@@ -47,6 +58,15 @@ const orchestrator = createIndexOrchestrator({
     maxArchiveBytes: env.INDEX_MAX_ARCHIVE_BYTES,
   },
   maxChunks: env.INDEX_MAX_CHUNKS,
+  ...(ai === null
+    ? {}
+    : {
+        embedding: {
+          model: ai.embedding.model,
+          dimensions: ai.embedding.dimensions,
+          enqueue: (job) => embeddingQueue.enqueue(job),
+        },
+      }),
 });
 
 const indexQueue = createIndexQueue({ redisUrl: env.REDIS_URL, logger });
@@ -57,12 +77,31 @@ const indexWorker = createIndexWorker({
   handle: (job, attempt) => orchestrator.run(job.runId, attempt),
 });
 
-logger.info({ env: env.NODE_ENV, queues: ['indexing'] }, 'Worker started');
+const embedder = createEmbedChunksProcessor({ db, logger, ai });
+const embeddingWorker = createEmbeddingWorker({
+  redisUrl: env.REDIS_URL,
+  logger,
+  handle: async (job, attempt) => {
+    const outcome = await embedder.process(job, attempt);
+    return outcome.state === 'waiting' ? outcome.until : null;
+  },
+});
+
+logger.info(
+  { env: env.NODE_ENV, queues: ['indexing', 'embedding'], ai: ai !== null },
+  'Worker started',
+);
+if (ai === null) {
+  logger.info('GEMINI_API_KEY is not set: chunks are not embedded and search is by words only');
+} else {
+  // Says so in the log if a configured model does not exist; never blocks the start.
+  void ai.checkModels();
+}
 
 // Clean up after a previous worker that did not get to: runs the database still shows as
 // active without a job behind them, and snapshot directories that were never removed.
 void Promise.allSettled([
-  recoverInterruptedRuns({ db, queue: indexQueue, logger }),
+  recoverInterruptedRuns({ db, queue: indexQueue, embeddingQueue, logger }),
   sweepStaleSnapshots(logger),
 ]).then((results) => {
   for (const result of results) {
@@ -89,7 +128,9 @@ function shutdown(signal: NodeJS.Signals): void {
     // The worker first, so a run in progress can still write its result.
     const results: PromiseSettledResult<unknown>[] = await Promise.allSettled([
       indexWorker.close(),
+      embeddingWorker.close(),
       indexQueue.close(),
+      embeddingQueue.close(),
     ]);
     results.push(...(await Promise.allSettled([db.$disconnect(), redis.quit()])));
     for (const result of results) {

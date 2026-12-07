@@ -4,8 +4,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, inject, i
 import { resetRedis } from '../../test/context.js';
 import { createRedis, waitForRedis, type Redis } from '../lib/redis.js';
 import {
+  createEmbeddingQueue,
+  createEmbeddingWorker,
   createIndexQueue,
   createIndexWorker,
+  EMBEDDING_QUEUE,
   INDEXING_QUEUE,
   indexJobSchema,
   queueConnection,
@@ -228,6 +231,154 @@ describe('the indexing queue and its worker', () => {
     worker = null;
 
     expect(finished).toBe(true);
+  });
+});
+
+describe('the embedding queue and its worker', () => {
+  let embeddingQueue: IndexQueue;
+  let embeddingWorker: IndexWorker | null = null;
+
+  beforeEach(() => {
+    embeddingQueue = createEmbeddingQueue({ redisUrl, logger, backoffMs: 20 });
+  });
+
+  afterEach(async () => {
+    await embeddingWorker?.close();
+    embeddingWorker = null;
+    await embeddingQueue.close();
+  });
+
+  function startEmbeddingWorker(
+    handle: (job: IndexJob, attempt: { finalAttempt: boolean }) => Promise<Date | null>,
+  ) {
+    embeddingWorker = createEmbeddingWorker({ redisUrl, logger, handle });
+  }
+
+  it('hands a run to the worker with nothing but its two IDs', async () => {
+    await embeddingQueue.enqueue(JOB);
+    const raw = new Queue(EMBEDDING_QUEUE, { connection: queueConnection(redisUrl) });
+    try {
+      const job = await raw.getJob(JOB.runId);
+      expect(job?.data).toEqual(JOB);
+      expect(job?.name).toBe('embed-chunks');
+      expect(job?.opts.attempts).toBe(4);
+    } finally {
+      await raw.close();
+    }
+    // Its own queue: the indexing worker never sees it.
+    expect(await queue.isPending(JOB.runId)).toBe(false);
+
+    const handled: [IndexJob, { finalAttempt: boolean }][] = [];
+    startEmbeddingWorker((job, attempt) => {
+      handled.push([job, attempt]);
+      return Promise.resolve(null);
+    });
+
+    await eventually(() => handled.length === 1);
+    expect(handled).toEqual([[JOB, { finalAttempt: false }]]);
+    await eventually(async () => !(await embeddingQueue.isPending(JOB.runId)));
+  });
+
+  it('runs the job again at the time the handler names, without using up an attempt', async () => {
+    const calls: { at: number; finalAttempt: boolean }[] = [];
+    let resumeAt = 0;
+    startEmbeddingWorker((_job, attempt) => {
+      calls.push({ at: Date.now(), finalAttempt: attempt.finalAttempt });
+      if (calls.length <= 4) {
+        // More waits than the job has attempts.
+        resumeAt = Date.now() + 150;
+        return Promise.resolve(new Date(resumeAt));
+      }
+      return Promise.resolve(null);
+    });
+
+    await embeddingQueue.enqueue(JOB);
+
+    await eventually(() => calls.length === 1);
+    // Waiting, not gone: recovery must see that the run still has a job.
+    expect(await embeddingQueue.isPending(JOB.runId)).toBe(true);
+    await eventually(() => calls.length === 5, 15_000);
+    await eventually(async () => !(await embeddingQueue.isPending(JOB.runId)));
+    expect(calls.map((call) => call.finalAttempt)).toEqual([false, false, false, false, false]);
+    // Never sooner than a second later, however soon the handler asked for.
+    expect((calls[1]?.at ?? 0) - (calls[0]?.at ?? 0)).toBeGreaterThanOrEqual(950);
+  }, 20_000);
+
+  it('tries a failing job four times and says which attempt is the last', async () => {
+    const attempts: boolean[] = [];
+    startEmbeddingWorker((_job, attempt) => {
+      attempts.push(attempt.finalAttempt);
+      return Promise.reject(new Error('the AI service is down'));
+    });
+
+    await embeddingQueue.enqueue(JOB);
+
+    await eventually(() => attempts.length === 4);
+    await eventually(async () => !(await embeddingQueue.isPending(JOB.runId)));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(attempts).toEqual([false, false, false, true]);
+  });
+
+  it('takes the same run again once its job has ended, whichever way', async () => {
+    const outcomes: ('ok' | 'fail')[] = ['ok', 'fail', 'fail', 'fail', 'fail', 'ok'];
+    let handled = 0;
+    startEmbeddingWorker(() => {
+      const outcome = outcomes[handled];
+      handled += 1;
+      return outcome === 'fail' ? Promise.reject(new Error('down')) : Promise.resolve(null);
+    });
+
+    await embeddingQueue.enqueue(JOB);
+    await eventually(async () => handled === 1 && !(await embeddingQueue.isPending(JOB.runId)));
+
+    // A job that fails for good is forgotten as well.
+    await embeddingQueue.enqueue(JOB);
+    await eventually(async () => handled === 5 && !(await embeddingQueue.isPending(JOB.runId)));
+
+    await embeddingQueue.enqueue(JOB);
+    await eventually(async () => handled === 6 && !(await embeddingQueue.isPending(JOB.runId)));
+  });
+
+  it('works on one run at a time', async () => {
+    let running = 0;
+    let most = 0;
+    let finished = 0;
+    startEmbeddingWorker(async () => {
+      running += 1;
+      most = Math.max(most, running);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      running -= 1;
+      finished += 1;
+      return null;
+    });
+
+    await embeddingQueue.enqueue(JOB);
+    await embeddingQueue.enqueue(OTHER_JOB);
+
+    await eventually(() => finished === 2);
+    expect(most).toBe(1);
+  });
+
+  it('discards a job whose payload is not what CodeAtlas enqueues', async () => {
+    const handled: IndexJob[] = [];
+    startEmbeddingWorker((job) => {
+      handled.push(job);
+      return Promise.resolve(null);
+    });
+    const raw = new Queue(EMBEDDING_QUEUE, { connection: queueConnection(redisUrl) });
+    try {
+      await raw.add(
+        'embed-chunks',
+        { runId: JOB.runId, content: 'const a = 1;' },
+        { jobId: 'bad' },
+      );
+      await embeddingQueue.enqueue(JOB);
+
+      await eventually(() => handled.length === 1);
+      expect(handled).toEqual([JOB]);
+    } finally {
+      await raw.close();
+    }
   });
 });
 

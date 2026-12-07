@@ -4,7 +4,8 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import type { IndexRunErrorCode } from '@codeatlas/shared';
 import type { ParseStatus, Prisma } from '../../generated/prisma/client.js';
-import { recordActivity } from '../../lib/activity.js';
+import { allowsAiProcessing } from '../../ai/consent.js';
+import type { IndexJob } from '../../jobs/queues.js';
 import type { Db } from '../../lib/db.js';
 import { AppError } from '../../lib/errors.js';
 import { uuidv7 } from '../../lib/ids.js';
@@ -30,9 +31,10 @@ import {
   type ResolvedReference,
 } from '../graph/references.js';
 import { createImportResolver, isScriptConfig, type ImportTarget } from '../graph/resolve.js';
+import { countPending, createVectorCarry, discardOtherModels } from '../embeddings/store.js';
 import { CHUNKER_VERSION, parseFile, type ParsedFile } from '../parsing/index.js';
 import { detectLanguage, inspectContent } from './filter.js';
-import { failRun, RUN_ERROR_MESSAGES } from './runs.js';
+import { completeRun, failRun, RUN_ERROR_MESSAGES } from './runs.js';
 
 /** Every snapshot is unpacked into its own directory with this prefix under the temp root. */
 export const TEMP_DIRECTORY_PREFIX = 'codeatlas-index-';
@@ -202,6 +204,17 @@ interface IndexTotals {
   /** Imports and uses of names stored for the repository after this run. */
   dependencies: number;
   references: number;
+  /** Chunks left for the embedding stage. Zero ends the run when the index is stored. */
+  toEmbed: number;
+}
+
+/** What the orchestrator needs to hand a stored index on to be embedded. */
+export interface EmbeddingHandOff {
+  /** The model vectors are made with; vectors of another model are discarded. */
+  model: string;
+  dimensions: number;
+  /** Hands the run to the embedding job. Rejects if the queue does not take it. */
+  enqueue(job: IndexJob): Promise<void>;
 }
 
 export interface IndexOrchestratorDependencies {
@@ -213,6 +226,8 @@ export interface IndexOrchestratorDependencies {
   maxChunks?: number;
   /** Where snapshots are unpacked. Defaults to the operating system's temp directory. */
   tempRoot?: string;
+  /** Absent when no AI service is configured: then runs end once the index is stored. */
+  embedding?: EmbeddingHandOff;
 }
 
 export interface IndexOrchestrator {
@@ -222,7 +237,8 @@ export interface IndexOrchestrator {
    * lead, and records files, symbols, chunks and edges. Safe to call again for the same
    * run; a run that is no longer active is left alone.
    *
-   * Ends the run itself, as completed or failed. The one exception is a failure that may
+   * Ends the run itself, as completed or failed, unless chunks are left to embed: then
+   * the run stays active in the `embedding` stage and is handed to the embedding job. The one exception is a failure that may
    * be temporary while more attempts remain (`finalAttempt` false): then it throws
    * `RetryableRunError` and leaves the run active.
    */
@@ -263,7 +279,7 @@ function batches<T>(items: readonly T[]): T[][] {
 }
 
 export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): IndexOrchestrator {
-  const { db, logger, github, limits } = deps;
+  const { db, logger, github, limits, embedding } = deps;
   const tempRoot = deps.tempRoot ?? os.tmpdir();
   const maxChunks = deps.maxChunks ?? DEFAULT_MAX_CHUNKS;
 
@@ -643,7 +659,8 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
   }
 
   /**
-   * Makes the index match the snapshot and ends the run, in one transaction, so a reader
+   * Makes the index match the snapshot and ends the run (or moves it on to the embedding
+   * stage), in one transaction, so a reader
    * never sees half of an index: `files` rows are added, updated and removed (unchanged
    * files keep their IDs), the symbols, chunks and edges of every file that needed parsing
    * are replaced, and the edges of the other files are brought up to date.
@@ -723,6 +740,8 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
         }
         // Whatever is left was in the previous index and is not in this snapshot.
         const removedIds = [...existing.values()].map((row) => row.id);
+        // Chunks whose text survives the rewrite of their file keep their vector.
+        const carry = createVectorCarry(tx, repositoryId);
 
         for (const batch of batches(removedIds)) {
           // Their symbols and chunks go with them.
@@ -731,6 +750,7 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
         for (const batch of batches(staleIds)) {
           await tx.symbolReference.deleteMany({ where: { sourceFileId: { in: batch } } });
           await tx.fileDependency.deleteMany({ where: { sourceFileId: { in: batch } } });
+          await carry.keep(batch);
           await tx.codeChunk.deleteMany({ where: { fileId: { in: batch } } });
           await tx.codeSymbol.deleteMany({ where: { fileId: { in: batch } } });
         }
@@ -856,6 +876,7 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
           }
         }
         await flush();
+        await carry.restore();
 
         // Edges, now that every file and every symbol they can point at is stored.
         const known = (resolved: ResolvedReference): ResolvedReference =>
@@ -968,18 +989,35 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
         const indexable = states.filter((state) => state.parseStatus !== 'skipped').length;
         const now = new Date();
 
-        const ended = await tx.indexRun.updateMany({
+        // Whether the chunks may be embedded is decided on what is stored now, not on what
+        // was true when the run started: the owner may have agreed, or withdrawn, since.
+        const consent = await tx.repository.findUnique({
+          where: { id: repositoryId },
+          select: { isPrivate: true, aiProcessingAckAt: true },
+        });
+        if (consent === null) {
+          throw new RunGoneError();
+        }
+        const embeds = embedding !== undefined && allowsAiProcessing(consent);
+        let toEmbed = 0;
+        if (embeds) {
+          await discardOtherModels(tx, repositoryId, embedding.model);
+          toEmbed = await countPending(tx, repositoryId);
+        }
+
+        const moved = await tx.indexRun.updateMany({
           where: { id: runId, status: 'running' },
           data: {
-            status: 'completed',
-            stage: null,
             filesTotal: states.length,
             filesProcessed: states.length,
             filesChanged: changed,
-            finishedAt: now,
+            chunksTotal: toEmbed,
+            chunksEmbedded: 0,
+            waitingUntil: null,
+            ...(toEmbed > 0 ? { stage: 'embedding' as const } : {}),
           },
         });
-        if (ended.count === 0) {
+        if (moved.count === 0) {
           throw new RunGoneError();
         }
         await tx.repository.updateMany({
@@ -996,22 +1034,15 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
             symbolCount: symbols,
             chunkCount: chunks,
             chunkerVersion: CHUNKER_VERSION,
+            ...(embeds
+              ? { embeddingModel: embedding.model, embeddingDimensions: embedding.dimensions }
+              : {}),
           },
         });
-        await recordActivity(tx, {
-          repositoryId,
-          type: 'index.completed',
-          data: {
-            runId,
-            headCommitSha,
-            filesTotal: states.length,
-            filesChanged: changed,
-            symbols,
-            chunks,
-            dependencies,
-            references,
-          },
-        });
+        // With chunks left to embed the run goes on; the embedding job ends it.
+        if (toEmbed === 0 && !(await completeRun(tx, runId))) {
+          throw new RunGoneError();
+        }
         return {
           changed,
           indexable,
@@ -1023,6 +1054,7 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
           chunks,
           dependencies,
           references,
+          toEmbed,
         };
       },
       { maxWait: 10_000, timeout: 15 * 60 * 1000 },
@@ -1042,6 +1074,16 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
       const { repository } = run;
       const log = logger.child({ runId, repositoryId: repository.id });
       let directory: string | null = null;
+
+      if (run.status === 'running' && run.stage === 'embedding') {
+        // The index of this run is stored already; only its embedding job may be missing.
+        // Starting over would index the repository a second time under the same run.
+        if (embedding !== undefined) {
+          await embedding.enqueue({ runId, repositoryId: repository.id }).catch(() => undefined);
+        }
+        log.info('index run is already being embedded; nothing to index');
+        return;
+      }
 
       try {
         // Also the entry point of a retry: everything starts again from a clean state.
@@ -1138,7 +1180,18 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
         const totals = await persist(runId, repository.id, headCommitSha, rechunkAll, states, plan);
 
         // Numbers only: what the files are called and what they contain stays out of the log.
-        log.info({ files: states.length, headCommitSha, ...totals }, 'index run completed');
+        if (totals.toEmbed === 0 || embedding === undefined) {
+          log.info({ files: states.length, headCommitSha, ...totals }, 'index run completed');
+          return;
+        }
+        log.info({ files: states.length, headCommitSha, ...totals }, 'index stored; embedding');
+        try {
+          await embedding.enqueue({ runId, repositoryId: repository.id });
+        } catch {
+          // The index is in place; only its embeddings are missing. The next run adds them.
+          await failRun(db, runId, 'QUEUE_UNAVAILABLE');
+          log.warn({ errorCode: 'QUEUE_UNAVAILABLE' }, 'could not hand the run on to be embedded');
+        }
       } catch (error) {
         if (error instanceof RunGoneError) {
           log.info('index run was ended or its repository disconnected; abandoning it');

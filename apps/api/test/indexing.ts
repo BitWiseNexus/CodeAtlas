@@ -3,15 +3,18 @@ import {
   repositoryResponseSchema,
   type Repository,
 } from '@codeatlas/shared';
+import { createAiFromEnv, type Ai } from '../src/ai/index.js';
 import { tokenCipherFromEnv } from '../src/lib/crypto.js';
 import type { Logger } from '../src/lib/logger.js';
 import { createGithubModule, type GithubModule } from '../src/modules/github/index.js';
 import type { ArchiveLimits } from '../src/modules/indexing/archive.js';
 import {
   createIndexOrchestrator,
+  type EmbeddingHandOff,
   type IndexOrchestrator,
 } from '../src/modules/indexing/orchestrator.js';
-import { CSRF_HEADERS, type TestContext } from './context.js';
+import { CSRF_HEADERS, testEnv, type TestContext } from './context.js';
+import type { FakeAiProvider } from './fakeAi.js';
 import type { FakeGithub, FakeInstallation } from './fakeGithub.js';
 import type { signIn } from './signIn.js';
 
@@ -80,6 +83,8 @@ export function createTestOrchestrator(
     logger?: Logger;
     /** Replaces the module's way of opening a repository, to interfere with a run. */
     getRepositorySource?: GithubModule['getRepositorySource'];
+    /** Where runs with chunks to embed are handed to. Without it nothing is embedded. */
+    embedding?: EmbeddingHandOff;
   },
 ): IndexOrchestrator {
   const logger = options.logger ?? ctx.logger;
@@ -93,6 +98,31 @@ export function createTestOrchestrator(
     },
     limits: { ...TEST_LIMITS, ...options.limits },
     ...(options.maxChunks === undefined ? {} : { maxChunks: options.maxChunks }),
+    ...(options.embedding === undefined ? {} : { embedding: options.embedding }),
     tempRoot: options.tempRoot,
   });
+}
+
+/**
+ * The AI client as the worker process builds it, talking to a fake service. It counts
+ * against the same budget in Redis as the application's own client. `env` sets limits a
+ * test wants to reach.
+ */
+export function createTestAi(
+  ctx: TestContext,
+  provider: FakeAiProvider,
+  options: { env?: Record<string, string>; logger?: Logger } = {},
+): Ai {
+  const ai = createAiFromEnv({
+    env: testEnv(options.env),
+    db: ctx.db,
+    redis: ctx.redis,
+    logger: options.logger ?? ctx.logger,
+    provider,
+    retryDelayMs: 1,
+  });
+  if (ai === null) {
+    throw new Error('A provider was given, so there is a client');
+  }
+  return ai;
 }

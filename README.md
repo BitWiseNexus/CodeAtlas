@@ -2,7 +2,7 @@
 
 AI-powered GitHub repository intelligence. CodeAtlas connects to a GitHub repository, indexes its code into symbols, dependency relationships and embeddings, and answers questions about it with references to the actual files and lines.
 
-> **Status: early development.** You can sign in with GitHub, connect repositories (ones the GitHub App is installed on, or public ones by address) and have them indexed: a background worker downloads a snapshot of the tracked branch, decides which files are worth indexing, parses TypeScript, JavaScript and Python into symbols, splits every indexed file into chunks, and works out which file imports which and which symbol uses which. A file explorer shows the result. Search and the AI features are not implemented yet.
+> **Status: early development.** You can sign in with GitHub, connect repositories (ones the GitHub App is installed on, or public ones by address) and have them indexed: a background worker downloads a snapshot of the tracked branch, decides which files are worth indexing, parses TypeScript, JavaScript and Python into symbols, splits every indexed file into chunks, and works out which file imports which and which symbol uses which. A file explorer shows the result, and a search page finds code by its words and names and, with a Gemini API key, by its meaning. Embedding and search by meaning are built and tested against a stand-in for the Gemini API but have not yet been run against the real service, so treat the default quota settings as provisional. Chat and the other AI features are not implemented yet.
 
 ## Stack
 
@@ -47,7 +47,7 @@ docker-compose.yml   PostgreSQL (pgvector) and Redis for local development
 
    On Windows PowerShell: `Copy-Item .env.example .env`
 
-   Five values have no default and must be filled in before the API will start: `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY` and `TOKEN_ENCRYPTION_KEY`. See [GitHub App setup](#github-app-setup).
+   Five values have no default and must be filled in before the API will start: `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY` and `TOKEN_ENCRYPTION_KEY`. See [GitHub App setup](#github-app-setup). `GEMINI_API_KEY` is optional; see [Gemini API setup](#gemini-api-setup).
 
 3. Start PostgreSQL and Redis:
 
@@ -124,6 +124,19 @@ CodeAtlas signs users in and reads repositories through a GitHub App. A GitHub A
 
 The callback URL must match exactly, including the port. It goes through the web app's address because the web dev server proxies `/api` to the API, which keeps the session cookie on a single origin.
 
+## Gemini API setup
+
+Optional. Without a key CodeAtlas indexes repositories and searches them by words and names, and sends nothing to Google. With a key it also embeds the indexed code, which is what makes search by meaning work.
+
+1. Create an API key at https://aistudio.google.com/apikey and put it in `GEMINI_API_KEY` in `.env`.
+2. Open https://aistudio.google.com/rate-limit, find the embedding model (`gemini-embedding-2` unless you changed it) and copy its three limits into `.env`: requests per minute into `GEMINI_EMBED_RPM`, tokens per minute into `GEMINI_EMBED_TPM`, requests per day into `GEMINI_EMBED_RPD`. Google does not publish the free-tier numbers and they differ between accounts; the defaults in `.env.example` are cautious guesses. Set them too high and Google will refuse requests; too low and embedding takes longer than it needs to.
+3. Restart `npm run dev`. The worker checks at startup that the configured models exist and logs the result; a refused key is reported there.
+4. Press **Re-index** on a repository. Its code is embedded after the index is stored; the page shows the progress.
+
+**What is sent to Google, and when.** The text of indexed chunks (after the redaction described under [Parsing and chunking](#parsing-and-chunking)) together with each chunk's file path and symbol name, and the text you type into the search box. A public repository is embedded as soon as a key is configured. A private repository is embedded, and searched by meaning, only after you have agreed to AI processing for it. On Gemini's free tier, Google may use what it receives to improve its products; on the paid tier it says it does not. Check Google's current terms before sending code you are not free to share.
+
+**Quota.** CodeAtlas keeps count of its own requests and stays under the limits you configured, leaving a fifth of them free for searches while a repository is being embedded. When the quota for the minute or the day is used up, embedding pauses and continues by itself when the quota resets (the daily one at midnight Pacific time); the repository page says until when it is waiting. A large repository can therefore take several days to embed on the free tier. Meanwhile it can be browsed and searched: by words and names in full, by meaning in what has been embedded so far.
+
 ## Connecting repositories
 
 **Connect repository** on the repositories page offers two ways:
@@ -133,7 +146,7 @@ The callback URL must match exactly, including the port. It goes through the web
 
 Connecting stores the repository's metadata (name, visibility, default branch, description, main language) and starts its first index run. **Disconnect** removes everything CodeAtlas stored about the repository and changes nothing on GitHub.
 
-The AI features that are planned work by sending parts of a repository's code to Google's Gemini API. For a private repository CodeAtlas asks for your agreement first; you can connect without agreeing, and the AI features then stay off for that repository until you agree from its card.
+The AI features (so far: embedding the code so that it can be searched by meaning) work by sending parts of a repository's code to Google's Gemini API. For a private repository CodeAtlas asks for your agreement first; you can connect without agreeing, and the AI features then stay off for that repository until you agree from its card. If you agree after the repository was indexed, press **Re-index** to have it embedded. Withdrawing the agreement stops any further sending and the use of what was embedded; it cannot take back what was already sent.
 
 ## Indexing
 
@@ -145,9 +158,10 @@ What a run does at this stage:
 2. Lists every file with its size and git blob hash, and decides which ones to index.
 3. Parses the files to index and splits them into chunks (see [Parsing and chunking](#parsing-and-chunking)). Files that have not changed since the last run keep what was stored for them.
 4. Works out where every import and every used name leads (see [Dependency graph](#dependency-graph)). This is done for the whole repository whenever a run changes anything, because a file that did not change may import one that did.
-5. Replaces the repository's file list, symbols, chunks and graph in the database in one step and marks the repository **Ready**. A run that fails leaves the previous index as it was.
+5. Replaces the repository's file list, symbols, chunks and graph in the database in one step and marks the repository **Ready**. A run that fails before this point leaves the previous index as it was.
+6. If a Gemini API key is configured and the repository may be processed (see [Gemini API setup](#gemini-api-setup)), embeds the chunks that have no embedding yet (see [Embeddings](#embeddings)). The repository is already usable during this step; the run is shown as running until it is done.
 
-For every file the database holds its path, language (from the file name), size, line count, hash and, for files that are left out, the reason. For indexed files it also holds their symbols and their text, cut into chunks, after the redaction described below, and for parsed files what they import and which names their symbols use. Nothing is sent to an AI service yet.
+For every file the database holds its path, language (from the file name), size, line count, hash and, for files that are left out, the reason. For indexed files it also holds their symbols and their text, cut into chunks, after the redaction described below, for parsed files what they import and which names their symbols use, and for embedded chunks their embedding.
 
 Files that are left out, with the reason shown on the repository's page:
 
@@ -211,6 +225,16 @@ What this does not see:
 - `exports` and `imports` maps in `package.json`, `rootDirs`, Python namespace packages, changes to `sys.path` and `__all__` are not taken into account.
 - At most 2,000 imports and 5,000 uses are recorded per file.
 
+### Embeddings
+
+An embedding is a list of 768 numbers that the Gemini embedding model computes for a chunk; chunks about similar things get similar numbers, which is what lets a question find code that shares none of its words. They are stored in PostgreSQL with the pgvector extension.
+
+- Each chunk is sent with a title line made of its file path and symbol, in batches of up to 32 chunks.
+- An embedding belongs to the chunk's text. When a repository is indexed again, chunks whose text did not change keep their embedding and are not sent again; only new and changed code costs quota. A file that is moved or renamed is embedded again, because its path is part of what is embedded.
+- If the embedding model is changed in `.env`, the stored embeddings of a repository are discarded at its next run and everything is embedded again.
+- A text the service refuses on its own is skipped and the rest is embedded. If the service cannot be reached, or refuses the key or the model, the run ends as failed and says that the AI service could not embed the code; the index itself is kept, and the next run continues from what was embedded.
+- While a run is embedding or waiting for quota, a new run cannot be started for that repository.
+
 ### Browsing the code
 
 **Browse files** on a repository's page opens the explorer (`/repos/<id>/files`):
@@ -222,6 +246,25 @@ What this does not see:
 - a search over symbol names across the repository.
 
 The explorer shows what was indexed, so redacted values appear as `[REDACTED]` and the text is that of the last completed run. Code is displayed as plain text without syntax highlighting. The selected file and symbol are part of the address, so a view can be bookmarked; symbol links stop working once the file is indexed again after a change.
+
+### Searching the code
+
+**Search** on a repository's page opens the search page (`/repos/<id>/search`). Type a question in your own words or a name from the code. Three ways of finding chunks run side by side and their results are merged, so that a chunk found in several ways ranks higher:
+
+| Found by | How                                                                                                                                                                                                                               |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Meaning  | The question is embedded and compared with the embeddings of the chunks. Needs a Gemini API key and embedded chunks                                                                                                               |
+| Words    | PostgreSQL full-text search over each chunk's text, path and symbol name. Names are split into their words, so `refresh token` finds `refreshUserToken` and `refresh_user_token`. A chunk needs to contain only some of the words |
+| Name     | Names in the question are looked up among the repository's symbols, exactly and by similarity, so a small typo still finds the symbol                                                                                             |
+
+- **Search by** chooses between all three (the default), meaning only, and words and names only. The last never contacts Google.
+- Results can be narrowed to a directory, to languages (as the file tree names them, for example `TypeScript`), and to a kind of symbol.
+- Each result shows the file, the lines, the symbol, how it was found, and a few lines of the chunk; it opens the file in the explorer.
+- When search by meaning could not take part, the page says why (no key on the server, no agreement for a private repository, nothing embedded yet, quota used up, service unreachable) and shows what words and names found. Choosing meaning only reports the problem as an error instead.
+- The line under the results shows how much of today's embedding quota the server has used. The quota belongs to the server's key, so every signed-in user sees the same numbers.
+- What you type is sent in the body of the request, never in an address, and is neither logged nor stored. With a key configured it is sent to Google to be embedded, unless you search by words and names only or the repository is private and not agreed to.
+
+The ranking uses standard settings that have not been tuned on real questions yet.
 
 A repository has at most one run at a time; starting another while one is queued or running returns the one under way. Before a run you start by hand, CodeAtlas asks GitHub again whether you can still read the repository. A run that fails because GitHub could not be reached is retried twice before it is reported as failed. If the worker is not running, runs stay queued and start when it comes up.
 
@@ -270,28 +313,35 @@ The API suite includes integration tests that need the PostgreSQL and Redis cont
 
 All configuration comes from `.env` in the repository root and is validated when the API or worker starts. A missing or malformed value stops startup with a message naming the variable.
 
-| Variable                   | Used by                 | Default         | Purpose                                                |
-| -------------------------- | ----------------------- | --------------- | ------------------------------------------------------ |
-| `NODE_ENV`                 | API, worker             | `development`   | `development`, `test` or `production`                  |
-| `PORT`                     | API, web proxy          | `3001`          | Port the API listens on                                |
-| `WEB_ORIGIN`               | API                     | none (required) | Origin of the web app                                  |
-| `LOG_LEVEL`                | API, worker             | `info`          | Pino log level                                         |
-| `DATABASE_URL`             | API, worker, Prisma CLI | none (required) | PostgreSQL connection string                           |
-| `REDIS_URL`                | API, worker             | none (required) | Redis connection string                                |
-| `GITHUB_APP_CLIENT_ID`     | API, worker             | none (required) | Client ID of your GitHub App                           |
-| `GITHUB_APP_CLIENT_SECRET` | API, worker             | none (required) | Client secret of your GitHub App                       |
-| `GITHUB_APP_SLUG`          | API, worker             | none (required) | URL name of your GitHub App (`github.com/apps/<slug>`) |
-| `GITHUB_APP_PRIVATE_KEY`   | API, worker             | none (required) | The app's private key (`.pem` file), base64-encoded    |
-| `TOKEN_ENCRYPTION_KEY`     | API, worker             | none (required) | 32 random bytes, base64; encrypts stored GitHub tokens |
-| `INDEX_MAX_FILE_BYTES`     | Worker                  | `524288`        | Largest file that is indexed (512 KB)                  |
-| `INDEX_MAX_FILES`          | Worker                  | `20000`         | Most files indexed per repository                      |
-| `INDEX_MAX_ARCHIVE_BYTES`  | Worker                  | `524288000`     | Largest unpacked repository snapshot (500 MB)          |
-| `INDEX_MAX_CHUNKS`         | Worker                  | `200000`        | Most chunks one repository may produce                 |
-| `POSTGRES_USER`            | Docker Compose          | `codeatlas`     | Database user                                          |
-| `POSTGRES_PASSWORD`        | Docker Compose          | none (required) | Database password                                      |
-| `POSTGRES_DB`              | Docker Compose          | `codeatlas`     | Database name                                          |
-| `POSTGRES_PORT`            | Docker Compose          | `5433`          | Host port for PostgreSQL                               |
-| `REDIS_PORT`               | Docker Compose          | `6380`          | Host port for Redis                                    |
+| Variable                                                         | Used by                 | Default                 | Purpose                                                                                                                         |
+| ---------------------------------------------------------------- | ----------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                                                       | API, worker             | `development`           | `development`, `test` or `production`                                                                                           |
+| `PORT`                                                           | API, web proxy          | `3001`                  | Port the API listens on                                                                                                         |
+| `WEB_ORIGIN`                                                     | API                     | none (required)         | Origin of the web app                                                                                                           |
+| `LOG_LEVEL`                                                      | API, worker             | `info`                  | Pino log level                                                                                                                  |
+| `DATABASE_URL`                                                   | API, worker, Prisma CLI | none (required)         | PostgreSQL connection string                                                                                                    |
+| `REDIS_URL`                                                      | API, worker             | none (required)         | Redis connection string                                                                                                         |
+| `GITHUB_APP_CLIENT_ID`                                           | API, worker             | none (required)         | Client ID of your GitHub App                                                                                                    |
+| `GITHUB_APP_CLIENT_SECRET`                                       | API, worker             | none (required)         | Client secret of your GitHub App                                                                                                |
+| `GITHUB_APP_SLUG`                                                | API, worker             | none (required)         | URL name of your GitHub App (`github.com/apps/<slug>`)                                                                          |
+| `GITHUB_APP_PRIVATE_KEY`                                         | API, worker             | none (required)         | The app's private key (`.pem` file), base64-encoded                                                                             |
+| `TOKEN_ENCRYPTION_KEY`                                           | API, worker             | none (required)         | 32 random bytes, base64; encrypts stored GitHub tokens                                                                          |
+| `INDEX_MAX_FILE_BYTES`                                           | Worker                  | `524288`                | Largest file that is indexed (512 KB)                                                                                           |
+| `INDEX_MAX_FILES`                                                | Worker                  | `20000`                 | Most files indexed per repository                                                                                               |
+| `INDEX_MAX_ARCHIVE_BYTES`                                        | Worker                  | `524288000`             | Largest unpacked repository snapshot (500 MB)                                                                                   |
+| `INDEX_MAX_CHUNKS`                                               | Worker                  | `200000`                | Most chunks one repository may produce                                                                                          |
+| `GEMINI_API_KEY`                                                 | API, worker             | none (optional)         | Gemini API key; without it nothing is embedded and search is by words and names                                                 |
+| `GEMINI_EMBEDDING_MODEL`                                         | API, worker             | `gemini-embedding-2`    | Model that embeds chunks and search queries                                                                                     |
+| `GEMINI_MODEL_FAST`                                              | API, worker             | `gemini-3.5-flash-lite` | Model for quick answers (not used yet)                                                                                          |
+| `GEMINI_MODEL_QUALITY`                                           | API, worker             | `gemini-3.8-flash`      | Model for thorough answers (not used yet)                                                                                       |
+| `GEMINI_EMBED_RPM`, `GEMINI_EMBED_TPM`, `GEMINI_EMBED_RPD`       | API, worker             | `100`, `30000`, `1000`  | Embedding quota CodeAtlas keeps to: requests a minute, input tokens a minute, requests a day. Set them from your AI Studio page |
+| `GEMINI_FAST_RPM`, `GEMINI_FAST_TPM`, `GEMINI_FAST_RPD`          | API, worker             | `15`, `250000`, `500`   | The same for the fast model (not used yet)                                                                                      |
+| `GEMINI_QUALITY_RPM`, `GEMINI_QUALITY_TPM`, `GEMINI_QUALITY_RPD` | API, worker             | `5`, `250000`, `20`     | The same for the quality model (not used yet)                                                                                   |
+| `POSTGRES_USER`                                                  | Docker Compose          | `codeatlas`             | Database user                                                                                                                   |
+| `POSTGRES_PASSWORD`                                              | Docker Compose          | none (required)         | Database password                                                                                                               |
+| `POSTGRES_DB`                                                    | Docker Compose          | `codeatlas`             | Database name                                                                                                                   |
+| `POSTGRES_PORT`                                                  | Docker Compose          | `5433`                  | Host port for PostgreSQL                                                                                                        |
+| `REDIS_PORT`                                                     | Docker Compose          | `6380`                  | Host port for Redis                                                                                                             |
 
 Never commit `.env`. The file is git-ignored; `.env.example` holds names and local placeholders only.
 
@@ -307,6 +357,9 @@ If `TOKEN_ENCRYPTION_KEY` is lost or changed, the stored GitHub tokens can no lo
 - `POST /repositories/:id/index-runs` answers `202` with the run it started, or `200` with the run already under way. A repository can be indexed ten times an hour.
 - `GET /repositories/:id/files?path=` lists one level of the file tree, `GET /repositories/:id/files/:fileId` returns a file's symbols and chunk ranges, and `GET /repositories/:id/files/:fileId/content` its indexed text (`422 UNSUPPORTED` for a file that was left out). `GET /repositories/:id/symbols?q=` looks symbols up by name and `GET /repositories/:id/symbols/:symbolId` returns one with its members and up to 100 each of its callers and callees, with the full counts.
 - `GET /repositories/:id/files/:fileId/dependencies` lists what a file imports (files, packages, imports not found). `GET /repositories/:id/files/:fileId/dependents?depth=` lists the files that import it, directly or through up to `depth` steps (1 to 5, default 1; at most 500 files, with `truncated` set when there are more). `GET /repositories/:id/graph?level=&pathPrefix=&depth=` returns nodes and weighted edges for files (`level=file`) or for directories grouped `depth` levels below `pathPrefix` (`level=directory`, the default), at most 200 nodes and 2,000 edges.
+- `POST /repositories/:id/search` takes `{ "query", "mode"?, "limit"?, "filters"? }` (`mode` is `hybrid`, `semantic` or `lexical`; `limit` 1 to 50, default 10; `filters` may hold `pathPrefix`, `languages` and `kinds`) and answers `{ "data": [...], "meta": { "mode", "semantic", "embeddedChunks", "totalChunks" } }`. `meta.semantic` says whether search by meaning took part (`used`, `partial`) or why not (`not_requested`, `not_configured`, `ack_required`, `no_embeddings`, `quota_exhausted`, `unavailable`). In `semantic` mode those reasons are errors instead: `403 AI_ACK_REQUIRED`, `409 REPOSITORY_NOT_READY`, `429 AI_QUOTA_EXHAUSTED` (with `details.resetsAt`), `502` or `503 AI_UNAVAILABLE`. A repository that was never indexed answers `409 REPOSITORY_NOT_READY` in every mode. Thirty searches a minute per user.
+- `GET /usage` returns, for each model role, the requests and input tokens counted since the daily quota last reset, the configured limits, and when the quota resets. It is the same for every signed-in user.
+- An index run reports `chunksTotal`, `chunksEmbedded` and, while it waits for quota, `waitingUntil`. Its stages are `fetching`, `filtering`, `parsing`, `graph`, `finalizing` and `embedding`.
 - Requests are rate limited per signed-in user (per address when anonymous), and sign-in attempts separately; the `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` headers describe the current window, and an exceeded limit returns `429` with `Retry-After`.
 
 ## Stopping and resetting

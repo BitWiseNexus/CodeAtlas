@@ -22,6 +22,20 @@ function isBase64RsaPrivateKey(value: string): boolean {
   }
 }
 
+/** A whole number of requests or tokens per window, with the default for a role. */
+function quota(fallback: number) {
+  return z.coerce.number().int().min(1).max(1_000_000_000).default(fallback);
+}
+
+/** A model ID as Google writes them, e.g. `gemini-embedding-2`. */
+function modelId(fallback: string) {
+  return z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9.-]*$/i, 'must be a model ID such as gemini-embedding-2')
+    .max(100)
+    .default(fallback);
+}
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
@@ -65,6 +79,29 @@ const envSchema = z.object({
     .default(500 * 1024 * 1024),
   /** A repository that yields more chunks than this fails with `REPO_TOO_LARGE`. */
   INDEX_MAX_CHUNKS: z.coerce.number().int().min(1).max(5_000_000).default(200_000),
+  /**
+   * Key of the Gemini Developer API. Optional: without it nothing is embedded and search
+   * works by words and symbol names only.
+   */
+  GEMINI_API_KEY: z.string().min(20).max(200).optional(),
+  /** The model behind each role. Code names roles, never models. */
+  GEMINI_MODEL_FAST: modelId('gemini-3.5-flash-lite'),
+  GEMINI_MODEL_QUALITY: modelId('gemini-3.8-flash'),
+  GEMINI_EMBEDDING_MODEL: modelId('gemini-embedding-2'),
+  /**
+   * The quota CodeAtlas keeps to for each role: requests and input tokens per minute,
+   * requests per day. Google does not publish the limits of the free tier; the defaults
+   * are low guesses. Set them to what aistudio.google.com/rate-limit shows for the project.
+   */
+  GEMINI_FAST_RPM: quota(15),
+  GEMINI_FAST_TPM: quota(250_000),
+  GEMINI_FAST_RPD: quota(500),
+  GEMINI_QUALITY_RPM: quota(5),
+  GEMINI_QUALITY_TPM: quota(250_000),
+  GEMINI_QUALITY_RPD: quota(20),
+  GEMINI_EMBED_RPM: quota(100),
+  GEMINI_EMBED_TPM: quota(30_000),
+  GEMINI_EMBED_RPD: quota(1_000),
 });
 
 export type Env = z.infer<typeof envSchema>;

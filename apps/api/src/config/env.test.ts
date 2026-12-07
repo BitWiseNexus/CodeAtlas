@@ -44,6 +44,18 @@ describe('parseEnv', () => {
       INDEX_MAX_FILES: 20_000,
       INDEX_MAX_ARCHIVE_BYTES: 500 * 1024 * 1024,
       INDEX_MAX_CHUNKS: 200_000,
+      GEMINI_MODEL_FAST: 'gemini-3.5-flash-lite',
+      GEMINI_MODEL_QUALITY: 'gemini-3.8-flash',
+      GEMINI_EMBEDDING_MODEL: 'gemini-embedding-2',
+      GEMINI_FAST_RPM: 15,
+      GEMINI_FAST_TPM: 250_000,
+      GEMINI_FAST_RPD: 500,
+      GEMINI_QUALITY_RPM: 5,
+      GEMINI_QUALITY_TPM: 250_000,
+      GEMINI_QUALITY_RPD: 20,
+      GEMINI_EMBED_RPM: 100,
+      GEMINI_EMBED_TPM: 30_000,
+      GEMINI_EMBED_RPD: 1_000,
       ...validEnv,
     });
   });
@@ -134,6 +146,47 @@ describe('parseEnv', () => {
 
     expect(message).toMatch(/TOKEN_ENCRYPTION_KEY: must be 32 random bytes encoded as base64/);
     expect(message).not.toContain(key);
+  });
+
+  it('works without an AI key, and treats an empty one as none', () => {
+    expect(parseEnv(validEnv).GEMINI_API_KEY).toBeUndefined();
+    expect(parseEnv({ ...validEnv, GEMINI_API_KEY: '' }).GEMINI_API_KEY).toBeUndefined();
+  });
+
+  it('rejects an AI key that cannot be one, without echoing it', () => {
+    const message = issuesOf({ ...validEnv, GEMINI_API_KEY: 'too-short-key' });
+
+    expect(message).toMatch(/GEMINI_API_KEY/);
+    expect(message).not.toContain('too-short-key');
+  });
+
+  it('reads the models and the limits of each AI role', () => {
+    const env = parseEnv({
+      ...validEnv,
+      GEMINI_API_KEY: 'AIzaSy-an-example-key-0123456789abcdef',
+      GEMINI_EMBEDDING_MODEL: 'gemini-embedding-001',
+      GEMINI_EMBED_RPM: '1500',
+      GEMINI_EMBED_TPM: '1000000',
+      GEMINI_EMBED_RPD: '25000',
+    });
+
+    expect(env).toMatchObject({
+      GEMINI_EMBEDDING_MODEL: 'gemini-embedding-001',
+      GEMINI_EMBED_RPM: 1500,
+      GEMINI_EMBED_TPM: 1_000_000,
+      GEMINI_EMBED_RPD: 25_000,
+    });
+  });
+
+  it.each([
+    ['GEMINI_EMBED_RPM', '0'],
+    ['GEMINI_EMBED_TPM', '-5'],
+    ['GEMINI_FAST_RPD', '2.5'],
+    ['GEMINI_QUALITY_RPM', 'unlimited'],
+    ['GEMINI_MODEL_FAST', 'models/gemini fast'],
+    ['GEMINI_EMBEDDING_MODEL', '../other'],
+  ])('rejects %s=%s', (name, value) => {
+    expect(issuesOf({ ...validEnv, [name]: value })).toMatch(new RegExp(name));
   });
 
   it('accepts the app private key in PKCS#8 form as well', () => {

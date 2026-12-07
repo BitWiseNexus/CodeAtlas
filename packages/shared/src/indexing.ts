@@ -3,7 +3,10 @@ import { z } from 'zod';
 export const runStatusSchema = z.enum(['queued', 'running', 'completed', 'failed', 'cancelled']);
 export type RunStatus = z.infer<typeof runStatusSchema>;
 
-/** What an index run is doing right now. Later phases add work to the later stages. */
+/**
+ * What an index run is doing right now. `embedding` comes last, after `finalizing` has
+ * stored the index: the repository can be browsed while its chunks are being embedded.
+ */
 export const indexStageSchema = z.enum([
   'fetching',
   'filtering',
@@ -38,6 +41,8 @@ export const indexRunErrorCodeSchema = z.enum([
   'QUEUE_UNAVAILABLE',
   /** The worker stopped while the run was in progress. */
   'INTERRUPTED',
+  /** The AI service refused or could not be reached while the chunks were being embedded. */
+  'AI_UNAVAILABLE',
   'INTERNAL_ERROR',
 ]);
 export type IndexRunErrorCode = z.infer<typeof indexRunErrorCodeSchema>;
@@ -70,6 +75,11 @@ export const indexRunSchema = z.object({
   filesProcessed: z.number().int().nonnegative(),
   /** Files added, changed or removed compared with the previous index. */
   filesChanged: z.number().int().nonnegative(),
+  /** Chunks this run has to embed, and how many of them it has. Zero when it embeds nothing. */
+  chunksTotal: z.number().int().nonnegative(),
+  chunksEmbedded: z.number().int().nonnegative(),
+  /** Set while embedding waits for the AI quota: when it goes on. */
+  waitingUntil: z.iso.datetime().nullable(),
   errorCode: z.string().nullable(),
   errorMessage: z.string().nullable(),
   createdAt: z.iso.datetime(),

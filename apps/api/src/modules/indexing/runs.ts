@@ -1,7 +1,7 @@
 import type { IndexRun, IndexRunErrorCode } from '@codeatlas/shared';
 import type { IndexRun as IndexRunRecord } from '../../generated/prisma/client.js';
 import { recordActivity } from '../../lib/activity.js';
-import type { Db } from '../../lib/db.js';
+import type { Db, DbClient } from '../../lib/db.js';
 
 export type { IndexRunRecord };
 
@@ -18,6 +18,8 @@ export const RUN_ERROR_MESSAGES: Readonly<Record<IndexRunErrorCode, string>> = {
   GITHUB_UNAVAILABLE: 'GitHub could not be reached. Try again in a few minutes.',
   QUEUE_UNAVAILABLE: 'The background worker could not be reached. Try again in a moment.',
   INTERRUPTED: 'The run was interrupted before it finished. Start it again.',
+  AI_UNAVAILABLE:
+    'The AI service could not embed the code. The index itself is in place; start a run again to go on with the embeddings.',
   INTERNAL_ERROR: 'An unexpected error occurred while indexing.',
 };
 
@@ -32,6 +34,9 @@ export function toRunResponse(record: IndexRunRecord): IndexRun {
     filesTotal: record.filesTotal,
     filesProcessed: record.filesProcessed,
     filesChanged: record.filesChanged,
+    chunksTotal: record.chunksTotal,
+    chunksEmbedded: record.chunksEmbedded,
+    waitingUntil: record.waitingUntil?.toISOString() ?? null,
     errorCode: record.errorCode,
     errorMessage: record.errorMessage,
     createdAt: record.createdAt.toISOString(),
@@ -65,6 +70,7 @@ export async function failRun(
       data: {
         status: 'failed',
         stage: null,
+        waitingUntil: null,
         errorCode: code,
         errorMessage: message,
         finishedAt: new Date(),
@@ -95,4 +101,45 @@ export async function failRun(
     });
     return true;
   });
+}
+
+/**
+ * Ends a run as completed, if it is still running, and writes the activity entry that
+ * says what the index now holds. Called where the last stage of a run ends: after the
+ * index is stored when nothing is embedded, after the last chunk is embedded otherwise.
+ * Takes a transaction handle so the caller's own writes are part of the same step.
+ * Returns whether the run was ended here.
+ */
+export async function completeRun(db: DbClient, runId: string): Promise<boolean> {
+  const ended = await db.indexRun.updateManyAndReturn({
+    where: { id: runId, status: 'running' },
+    data: { status: 'completed', stage: null, waitingUntil: null, finishedAt: new Date() },
+  });
+  const run = ended[0];
+  if (run === undefined) {
+    return false;
+  }
+  const { repositoryId } = run;
+  // One after the other: inside a transaction all of them share one connection.
+  const symbols = await db.codeSymbol.count({ where: { repositoryId } });
+  const chunks = await db.codeChunk.count({ where: { repositoryId } });
+  const dependencies = await db.fileDependency.count({ where: { repositoryId } });
+  const references = await db.symbolReference.count({ where: { repositoryId } });
+  await recordActivity(db, {
+    repositoryId,
+    type: 'index.completed',
+    data: {
+      runId,
+      headCommitSha: run.headCommitSha,
+      filesTotal: run.filesTotal,
+      filesChanged: run.filesChanged,
+      symbols,
+      chunks,
+      dependencies,
+      references,
+      // How many chunks this run had to embed; zero when it embedded nothing.
+      embedded: run.chunksEmbedded,
+    },
+  });
+  return true;
 }

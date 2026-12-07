@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { COMPLETED_RUN, QUEUED_RUN, RUNNING_RUN } from '../../test/fixtures';
-import { durationText, progressText, skipReasonLabel, triggerLabel } from './labels';
+import { COMPLETED_RUN, EMBEDDING_RUN, QUEUED_RUN, RUNNING_RUN } from '../../test/fixtures';
+import {
+  durationText,
+  formatDateTime,
+  progressText,
+  skipReasonLabel,
+  triggerLabel,
+} from './labels';
 
 describe('progressText', () => {
   it('says a queued run is waiting', () => {
@@ -18,6 +24,20 @@ describe('progressText', () => {
 
   it('shows how far the file check is', () => {
     expect(progressText(RUNNING_RUN)).toBe('Checking files · 50 of 200 files');
+  });
+
+  it('counts chunks, not files, while the code is being embedded', () => {
+    expect(progressText(EMBEDDING_RUN)).toBe('Embedding code for search · 120 of 400 chunks');
+    expect(progressText({ ...EMBEDDING_RUN, chunksTotal: 0, chunksEmbedded: 0 })).toBe(
+      'Embedding code for search…',
+    );
+  });
+
+  it('says until when a run waits for the AI quota', () => {
+    const waitingUntil = '2026-12-08T08:00:00.000Z';
+    expect(progressText({ ...EMBEDDING_RUN, waitingUntil })).toBe(
+      `Embedding code for search · 120 of 400 chunks · waiting for the AI quota until ${formatDateTime(waitingUntil)}`,
+    );
   });
 
   it('names the stage alone when there is nothing to count', () => {

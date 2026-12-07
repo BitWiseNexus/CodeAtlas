@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@codeatlas/shared": "0.1.0",
+    "@google/genai": "3.7.0",
     "@octokit/rest": "^22.0.1",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",

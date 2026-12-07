@@ -3,6 +3,7 @@ import { ErrorMessage } from '../components/ErrorMessage';
 import { IndexStatusPanel } from '../features/indexing/IndexStatusPanel';
 import {
   isBeingIndexed,
+  runPollInterval,
   useIndexRun,
   useIndexRuns,
   useRepository,
@@ -29,10 +30,12 @@ export function RepositoryPage() {
   const data = repository.data;
   const readable = data !== undefined && data.status !== 'access_revoked';
   const watch = data !== undefined && isBeingIndexed(data);
-  const runs = useIndexRuns(repositoryId, { enabled: readable, watch });
+  const intervalMs = runPollInterval(data?.latestRun);
+  const runs = useIndexRuns(repositoryId, { enabled: readable, watch, intervalMs });
   const detail = useIndexRun(repositoryId, data?.latestRun?.id ?? null, {
     enabled: readable,
     watch,
+    intervalMs,
   });
 
   if (repository.isPending) {
@@ -117,12 +120,20 @@ export function RepositoryPage() {
               {repository.data.chunkCount.toLocaleString()} chunks
             </p>
           </div>
-          <Link
-            to={`/repos/${repository.data.id}/files`}
-            className="rounded-md border border-slate-600 px-4 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
-          >
-            Browse files
-          </Link>
+          <div className="flex flex-wrap gap-3">
+            <Link
+              to={`/repos/${repository.data.id}/search`}
+              className="rounded-md border border-slate-600 px-4 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+            >
+              Search
+            </Link>
+            <Link
+              to={`/repos/${repository.data.id}/files`}
+              className="rounded-md border border-slate-600 px-4 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+            >
+              Browse files
+            </Link>
+          </div>
         </section>
       ) : null}
 

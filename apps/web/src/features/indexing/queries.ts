@@ -1,4 +1,4 @@
-import { isActiveRun, type Repository } from '@codeatlas/shared';
+import { isActiveRun, type IndexRun, type Repository } from '@codeatlas/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiClientError } from '../../lib/api/client';
 import {
@@ -17,6 +17,14 @@ import {
 /** How often the server is asked while a run is under way. */
 export const RUN_POLL_INTERVAL_MS = 2000;
 
+/** How often it is asked while a run only waits for the AI quota, which can take hours. */
+export const WAITING_POLL_INTERVAL_MS = 30_000;
+
+/** The pause between two looks at a run: short while it works, long while it waits. */
+export function runPollInterval(run: IndexRun | null | undefined): number {
+  return run?.waitingUntil != null ? WAITING_POLL_INTERVAL_MS : RUN_POLL_INTERVAL_MS;
+}
+
 /** Whether something is happening to the repository that the page should keep watching. */
 export function isBeingIndexed(repository: Repository): boolean {
   return (
@@ -32,7 +40,7 @@ export function useRepository(repositoryId: string) {
     queryFn: ({ signal }) => fetchRepository(repositoryId, signal),
     refetchInterval: (query) =>
       query.state.data !== undefined && isBeingIndexed(query.state.data)
-        ? RUN_POLL_INTERVAL_MS
+        ? runPollInterval(query.state.data.latestRun)
         : false,
   });
 }
@@ -42,16 +50,21 @@ interface RunQueryOptions {
   enabled: boolean;
   /** Keep refreshing: the repository is known to be indexing. */
   watch: boolean;
+  /** The pause between refreshes while watching; see `runPollInterval`. */
+  intervalMs?: number;
 }
 
 /** The repository's recent runs. Keeps refreshing until none of them is active any more. */
-export function useIndexRuns(repositoryId: string, { enabled, watch }: RunQueryOptions) {
+export function useIndexRuns(
+  repositoryId: string,
+  { enabled, watch, intervalMs = RUN_POLL_INTERVAL_MS }: RunQueryOptions,
+) {
   return useQuery({
     queryKey: indexRunsQueryKey(repositoryId),
     queryFn: ({ signal }) => fetchIndexRuns(repositoryId, signal),
     enabled,
     refetchInterval: (query) =>
-      watch || (query.state.data?.some(isActiveRun) ?? false) ? RUN_POLL_INTERVAL_MS : false,
+      watch || (query.state.data?.some(isActiveRun) ?? false) ? intervalMs : false,
   });
 }
 
@@ -62,7 +75,7 @@ export function useIndexRuns(repositoryId: string, { enabled, watch }: RunQueryO
 export function useIndexRun(
   repositoryId: string,
   runId: string | null,
-  { enabled, watch }: RunQueryOptions,
+  { enabled, watch, intervalMs = RUN_POLL_INTERVAL_MS }: RunQueryOptions,
 ) {
   return useQuery({
     queryKey: indexRunQueryKey(repositoryId, runId ?? 'none'),
@@ -70,7 +83,7 @@ export function useIndexRun(
     enabled: enabled && runId !== null,
     refetchInterval: (query) =>
       watch || (query.state.data !== undefined && isActiveRun(query.state.data))
-        ? RUN_POLL_INTERVAL_MS
+        ? intervalMs
         : false,
   });
 }

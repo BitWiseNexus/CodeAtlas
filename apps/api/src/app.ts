@@ -1,4 +1,6 @@
 import express, { type Express, type RequestHandler } from 'express';
+import { createAiFromEnv } from './ai/index.js';
+import type { AiProvider } from './ai/types.js';
 import type { Env } from './config/env.js';
 import type { IndexQueue } from './jobs/queues.js';
 import { tokenCipherFromEnv } from './lib/crypto.js';
@@ -27,6 +29,9 @@ import { createCodeRouter } from './modules/parsing/routes.js';
 import { createCodeService } from './modules/parsing/service.js';
 import { createRepositoriesRouter } from './modules/repositories/routes.js';
 import { createRepositoriesService } from './modules/repositories/service.js';
+import { createSearchRouter } from './modules/search/routes.js';
+import { createSearchService } from './modules/search/service.js';
+import { createUsageRouter } from './modules/usage/routes.js';
 
 export interface AppDependencies {
   env: Env;
@@ -37,6 +42,11 @@ export interface AppDependencies {
   indexQueue: IndexQueue;
   /** Used for every call to GitHub. Tests replace it with a fake; defaults to the global. */
   fetch?: typeof fetch;
+  /**
+   * Stands in for the AI service. Tests pass a fake; otherwise the Gemini API is used
+   * when `GEMINI_API_KEY` is set, and nothing when it is not.
+   */
+  aiProvider?: AiProvider;
 }
 
 /** Baseline limit for every API route except the health probes. */
@@ -92,6 +102,15 @@ export function createApp(deps: AppDependencies): Express {
   const repositories = createRepositoriesService({ db, logger, github, indexing });
   const code = createCodeService({ db });
   const graph = createGraphService({ db });
+  // `null` without a key: search then works by words and names only.
+  const ai = createAiFromEnv({
+    env,
+    db,
+    redis,
+    logger,
+    ...(deps.aiProvider === undefined ? {} : { provider: deps.aiProvider }),
+  });
+  const search = createSearchService({ db, redis, logger, ai });
   const discovery = createGithubDiscoveryService({
     github,
     findConnected: (userId, githubRepoIds) => repositories.findConnected(userId, githubRepoIds),
@@ -138,6 +157,7 @@ export function createApp(deps: AppDependencies): Express {
 
   api.use('/auth', createAuthRouter({ env, logger, redis, sessions, auth }));
   api.use('/github', createGithubRouter({ discovery }));
+  api.use('/usage', createUsageRouter({ ai }));
   api.use('/repositories', createRepositoriesRouter({ repositories, requireRepositoryAccess }));
   api.use(
     '/repositories',
@@ -145,6 +165,7 @@ export function createApp(deps: AppDependencies): Express {
   );
   api.use('/repositories', createCodeRouter({ code, requireRepositoryAccess }));
   api.use('/repositories', createGraphRouter({ graph, requireRepositoryAccess }));
+  api.use('/repositories', createSearchRouter({ search, requireRepositoryAccess, redis, logger }));
 
   app.use('/api/v1', api);
 

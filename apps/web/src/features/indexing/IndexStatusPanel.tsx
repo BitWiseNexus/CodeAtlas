@@ -36,10 +36,13 @@ function startLabel(repository: Repository, run: IndexRun | null): string {
 
 /** A bar that fills when the total is known and pulses while it is not. */
 function ProgressBar({ run }: { run: IndexRun }) {
-  const known = run.stage !== 'fetching' && run.stage !== null && run.filesTotal > 0;
-  const percent = known
-    ? Math.min(100, Math.round((run.filesProcessed / run.filesTotal) * 100))
-    : 0;
+  // While embedding, the files are all done: what is counted is chunks.
+  const [done, total] =
+    run.stage === 'embedding'
+      ? [run.chunksEmbedded, run.chunksTotal]
+      : [run.filesProcessed, run.filesTotal];
+  const known = run.stage !== 'fetching' && run.stage !== null && total > 0;
+  const percent = known ? Math.min(100, Math.round((done / total) * 100)) : 0;
 
   return (
     <div
@@ -184,6 +187,12 @@ export function IndexStatusPanel({ repository, detail }: IndexStatusPanelProps) 
           <p role="status" className="mt-2 text-sm text-slate-300">
             {progressText(run)}
           </p>
+          {run.stage === 'embedding' ? (
+            <p className="mt-1 text-xs text-slate-500">
+              The code can already be browsed and searched by words. Search by meaning covers what
+              has been embedded so far.
+            </p>
+          ) : null}
         </div>
       ) : null}
 

@@ -1,7 +1,7 @@
 import { readdir, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { IndexQueue } from '../../jobs/queues.js';
+import type { EmbeddingQueue, IndexQueue } from '../../jobs/queues.js';
 import type { Db } from '../../lib/db.js';
 import type { Logger } from '../../lib/logger.js';
 import { TEMP_DIRECTORY_PREFIX } from './orchestrator.js';
@@ -16,22 +16,33 @@ const STALE_DIRECTORY_AGE_MS = 6 * 60 * 60 * 1000;
  * worker was being killed. Runs that still have a job are left to the queue, which hands
  * the job of a dead worker to a live one by itself.
  *
+ * A run that was being embedded is not ended: its index is stored, and the embedding job
+ * works from what the database says is missing, so the job is simply handed over again.
+ *
  * Returns how many runs were ended.
  */
 export async function recoverInterruptedRuns(deps: {
   db: Db;
   queue: Pick<IndexQueue, 'isPending'>;
+  embeddingQueue?: Pick<EmbeddingQueue, 'isPending' | 'enqueue'>;
   logger: Logger;
 }): Promise<number> {
-  const { db, queue, logger } = deps;
+  const { db, queue, embeddingQueue, logger } = deps;
   const active = await db.indexRun.findMany({
     where: { status: { in: ['queued', 'running'] } },
-    select: { id: true },
+    select: { id: true, repositoryId: true, status: true, stage: true },
   });
 
   let ended = 0;
   for (const run of active) {
     if (await queue.isPending(run.id)) {
+      continue;
+    }
+    if (run.status === 'running' && run.stage === 'embedding' && embeddingQueue !== undefined) {
+      if (!(await embeddingQueue.isPending(run.id))) {
+        await embeddingQueue.enqueue({ runId: run.id, repositoryId: run.repositoryId });
+        logger.warn({ runId: run.id }, 'handed an interrupted embedding run over again');
+      }
       continue;
     }
     if (await failRun(db, run.id, 'INTERRUPTED')) {

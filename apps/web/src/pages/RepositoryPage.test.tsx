@@ -7,6 +7,7 @@ import { fetchRepository } from '../lib/api/repositories';
 import {
   COMPLETED_DETAIL,
   COMPLETED_RUN,
+  EMBEDDING_RUN,
   detailOf,
   FAILED_RUN,
   QUEUED_RUN,
@@ -314,6 +315,40 @@ describe('RepositoryPage', () => {
       'href',
       `/repos/${REPOSITORY.id}/files`,
     );
+    expect(code.getByRole('link', { name: 'Search' })).toHaveAttribute(
+      'href',
+      `/repos/${REPOSITORY.id}/search`,
+    );
+  });
+
+  it('shows how far the embedding is while the repository can already be used', async () => {
+    fetchRepositoryMock.mockResolvedValue({ ...READY, latestRun: EMBEDDING_RUN });
+    fetchRunsMock.mockResolvedValue([EMBEDDING_RUN]);
+    fetchRunMock.mockResolvedValue(detailOf(EMBEDDING_RUN));
+    renderPage();
+
+    await screen.findByRole('heading', { name: /octocat\/Hello-World/ });
+    expect(panel().getByText('Running')).toBeInTheDocument();
+    expect(panel().getByText('Embedding code for search · 120 of 400 chunks')).toBeInTheDocument();
+    // The bar follows the chunks: every file is long done.
+    expect(panel().getByRole('progressbar')).toHaveAttribute('aria-valuenow', '30');
+    expect(panel().getByText(/can already be browsed and searched by words/)).toBeInTheDocument();
+    expect(panel().getByRole('button', { name: 'Re-index' })).toBeDisabled();
+    // Browsing and searching do not wait for it.
+    const code = within(screen.getByRole('region', { name: 'Code' }));
+    expect(code.getByRole('link', { name: 'Search' })).toBeInTheDocument();
+    expect(code.getByRole('link', { name: 'Browse files' })).toBeInTheDocument();
+  });
+
+  it('says until when a run waits for the AI quota', async () => {
+    const waiting = { ...EMBEDDING_RUN, waitingUntil: '2026-12-08T08:00:00.000Z' };
+    fetchRepositoryMock.mockResolvedValue({ ...READY, latestRun: waiting });
+    fetchRunsMock.mockResolvedValue([waiting]);
+    fetchRunMock.mockResolvedValue(detailOf(waiting));
+    renderPage();
+
+    await screen.findByRole('heading', { name: /octocat\/Hello-World/ });
+    expect(panel().getByText(/waiting for the AI quota until /)).toBeInTheDocument();
   });
 
   it('offers no files before the first index or once access is revoked', async () => {

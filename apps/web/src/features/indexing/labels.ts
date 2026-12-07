@@ -21,7 +21,7 @@ const STAGE_LABELS: Record<IndexStage, string> = {
   filtering: 'Checking files',
   parsing: 'Reading code',
   graph: 'Linking symbols',
-  embedding: 'Preparing search',
+  embedding: 'Embedding code for search',
   finalizing: 'Saving',
 };
 
@@ -58,6 +58,15 @@ export function progressText(run: IndexRun): string {
     return 'Waiting for a worker to pick it up…';
   }
   const label = STAGE_LABELS[run.stage];
+  if (run.stage === 'embedding') {
+    const counted =
+      run.chunksTotal > 0
+        ? `${label} · ${run.chunksEmbedded.toLocaleString()} of ${run.chunksTotal.toLocaleString()} chunks`
+        : `${label}…`;
+    return run.waitingUntil === null
+      ? counted
+      : `${counted} · waiting for the AI quota until ${formatDateTime(run.waitingUntil)}`;
+  }
   if (run.stage === 'fetching') {
     return run.filesProcessed > 0
       ? `${label} · ${run.filesProcessed.toLocaleString()} files so far`

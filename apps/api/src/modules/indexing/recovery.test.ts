@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
+  createFakeIndexQueue,
   createTestContext,
   resetDatabase,
   resetRedis,
@@ -123,6 +124,72 @@ describe('recoverInterruptedRuns', () => {
     expect(ended).toBe(0);
     expect(await ctx.db.indexRun.findMany({ orderBy: { id: 'asc' } })).toEqual(before);
     expect(one.latestRun?.status).toBe('queued');
+  });
+
+  it('hands a run that was being embedded over again instead of ending it', async () => {
+    const [embedding, fetching] = await connectTwo();
+    const embeddingRunId = embedding.latestRun?.id ?? '';
+    // The index of the first is stored; its chunks were being embedded when Redis lost its data.
+    await ctx.db.indexRun.update({
+      where: { id: embeddingRunId },
+      data: { status: 'running', stage: 'embedding', startedAt: new Date(), chunksTotal: 12 },
+    });
+    await ctx.db.repository.update({
+      where: { id: embedding.id },
+      data: { status: 'ready', indexedCommitSha: 'a'.repeat(40) },
+    });
+    await ctx.db.indexRun.update({
+      where: { id: fetching.latestRun?.id ?? '' },
+      data: { status: 'running', stage: 'fetching', startedAt: new Date() },
+    });
+    ctx.queue.jobs.length = 0;
+    const embeddingQueue = createFakeIndexQueue();
+
+    const ended = await recoverInterruptedRuns({
+      db: ctx.db,
+      queue: ctx.queue,
+      embeddingQueue,
+      logger: ctx.logger,
+    });
+
+    // Only the run that had not stored its index is lost.
+    expect(ended).toBe(1);
+    expect(embeddingQueue.jobs).toEqual([{ runId: embeddingRunId, repositoryId: embedding.id }]);
+    expect(
+      await ctx.db.indexRun.findUniqueOrThrow({ where: { id: embeddingRunId } }),
+    ).toMatchObject({ status: 'running', stage: 'embedding', errorCode: null });
+
+    // Its job exists now (waiting for quota, say): a second pass adds nothing.
+    await recoverInterruptedRuns({
+      db: ctx.db,
+      queue: ctx.queue,
+      embeddingQueue,
+      logger: ctx.logger,
+    });
+    expect(embeddingQueue.jobs).toHaveLength(1);
+  });
+
+  it('ends a run in the embedding stage when this process embeds nothing', async () => {
+    const [repository] = await connectTwo();
+    await ctx.db.indexRun.update({
+      where: { id: repository.latestRun?.id ?? '' },
+      data: { status: 'running', stage: 'embedding' },
+    });
+    await ctx.db.repository.update({
+      where: { id: repository.id },
+      data: { status: 'ready', indexedCommitSha: 'a'.repeat(40) },
+    });
+    ctx.queue.jobs.length = 0;
+
+    // No embedding queue: the key was removed from the configuration, say.
+    await recoverInterruptedRuns({ db: ctx.db, queue: ctx.queue, logger: ctx.logger });
+
+    expect(
+      await ctx.db.indexRun.findUniqueOrThrow({ where: { id: repository.latestRun?.id ?? '' } }),
+    ).toMatchObject({ status: 'failed', errorCode: 'INTERRUPTED' });
+    expect(
+      await ctx.db.repository.findUniqueOrThrow({ where: { id: repository.id } }),
+    ).toMatchObject({ status: 'ready' });
   });
 
   it('lets a new run start once the interrupted one is ended', async () => {

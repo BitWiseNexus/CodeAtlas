@@ -1,12 +1,17 @@
-import { Queue, Worker, type ConnectionOptions, type Job } from 'bullmq';
+import { DelayedError, Queue, Worker, type ConnectionOptions, type Job } from 'bullmq';
 import { z } from 'zod';
 import type { Logger } from '../lib/logger.js';
 
 export const INDEXING_QUEUE = 'indexing';
+export const EMBEDDING_QUEUE = 'embedding';
 const INDEX_JOB_NAME = 'index-repository';
 /** Attempts per run, with growing pauses in between, for failures that may pass. */
 const INDEX_JOB_ATTEMPTS = 3;
 const INDEX_JOB_BACKOFF_MS = 5_000;
+const EMBED_JOB_NAME = 'embed-chunks';
+/** Attempts while the AI service is unreachable. Waiting for quota does not use one up. */
+const EMBED_JOB_ATTEMPTS = 4;
+const EMBED_JOB_BACKOFF_MS = 30_000;
 /** How long handing a job to Redis may take before the request gives up. */
 const ENQUEUE_TIMEOUT_MS = 5_000;
 
@@ -137,6 +142,107 @@ export function createIndexWorker(options: IndexWorkerOptions): IndexWorker {
   });
   worker.on('failed', (job, error) => {
     logger.warn({ jobId: job?.id, reason: error.message }, 'index job attempt failed');
+  });
+
+  return { close: () => worker.close() };
+}
+
+/**
+ * The queue of runs whose chunks are to be embedded. A job carries the same two IDs as
+ * an index job; which chunks are missing is read from the database every time, so the
+ * backlog survives the loss of Redis.
+ */
+export type EmbeddingQueue = IndexQueue;
+
+export function createEmbeddingQueue(options: IndexQueueOptions): EmbeddingQueue {
+  const { redisUrl, logger } = options;
+  const queue = new Queue<IndexJob>(EMBEDDING_QUEUE, {
+    connection: queueConnection(redisUrl),
+    defaultJobOptions: {
+      attempts: EMBED_JOB_ATTEMPTS,
+      backoff: { type: 'exponential', delay: options.backoffMs ?? EMBED_JOB_BACKOFF_MS },
+      // Removed at once, so the same run can be handed over again after a failure.
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  });
+  queue.on('error', (error) => {
+    logger.warn({ reason: error.message }, 'embedding queue connection error');
+  });
+
+  return {
+    async enqueue(job) {
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('The embedding queue did not accept the job in time'));
+        }, ENQUEUE_TIMEOUT_MS);
+      });
+      try {
+        // One job per run: handing a run over twice while its job exists is a no-op.
+        await Promise.race([queue.add(EMBED_JOB_NAME, job, { jobId: job.runId }), timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+
+    async isPending(runId) {
+      const job = await queue.getJob(runId);
+      if (job === undefined) {
+        return false;
+      }
+      const state = await job.getState();
+      return state !== 'completed' && state !== 'failed' && state !== 'unknown';
+    },
+
+    close: () => queue.close(),
+  };
+}
+
+export interface EmbeddingWorkerOptions {
+  redisUrl: string;
+  logger: Logger;
+  /**
+   * Embeds what is missing for the run. Returning a time asks for the job to be run again
+   * then (the quota is used up until then); throwing asks for another attempt after a
+   * pause; returning `null` ends the job.
+   */
+  handle(job: IndexJob, attempt: { finalAttempt: boolean }): Promise<Date | null>;
+}
+
+/**
+ * Works through the embedding queue one run at a time: all runs share one quota, so
+ * working on two at once would only make each slower.
+ */
+export function createEmbeddingWorker(options: EmbeddingWorkerOptions): IndexWorker {
+  const { logger } = options;
+
+  const worker = new Worker<IndexJob>(
+    EMBEDDING_QUEUE,
+    async (job: Job<IndexJob>, token?: string) => {
+      const parsed = indexJobSchema.safeParse(job.data);
+      if (!parsed.success) {
+        logger.error({ jobId: job.id }, 'discarding an embedding job with an invalid payload');
+        return;
+      }
+      const attempts = job.opts.attempts ?? 1;
+      const resumeAt = await options.handle(parsed.data, {
+        finalAttempt: job.attemptsMade + 1 >= attempts,
+      });
+      if (resumeAt !== null) {
+        // Back into the queue until the quota allows more. Not a failure and not an attempt.
+        await job.moveToDelayed(Math.max(resumeAt.getTime(), Date.now() + 1_000), token);
+        throw new DelayedError();
+      }
+    },
+    { connection: queueConnection(options.redisUrl), concurrency: 1 },
+  );
+
+  worker.on('error', (error) => {
+    logger.warn({ reason: error.message }, 'embedding worker connection error');
+  });
+  worker.on('failed', (job, error) => {
+    logger.warn({ jobId: job?.id, reason: error.message }, 'embedding job attempt failed');
   });
 
   return { close: () => worker.close() };
