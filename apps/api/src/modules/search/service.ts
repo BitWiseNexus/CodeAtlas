@@ -9,7 +9,7 @@ import { AppError } from '../../lib/errors.js';
 import type { Logger } from '../../lib/logger.js';
 import type { Redis } from '../../lib/redis.js';
 import { countEmbedded, countPending, nearestChunks } from '../embeddings/store.js';
-import { fuse, type RankedList } from './fusion.js';
+import { fuse, type FusedResult, type RankedList } from './fusion.js';
 import { extractIdentifiers } from './identifiers.js';
 import { lexicalChunks, scopeFilter, symbolChunks } from './queries.js';
 import { buildSnippet, snippetTerms } from './snippets.js';
@@ -28,9 +28,31 @@ export interface SearchOutcome {
   totalChunks: number;
 }
 
+export interface RankRequest {
+  query: string;
+  filters: SearchBody['filters'];
+  mode: SearchBody['mode'];
+  /** How many of the best chunks to return. */
+  limit: number;
+  /** Recorded with the query's embedding call. */
+  feature: 'search' | 'chat';
+}
+
+export interface RankOutcome {
+  /** Best first. */
+  ranked: FusedResult[];
+  semantic: SemanticStatus;
+  embeddedChunks: number;
+}
+
 export interface SearchService {
   /** Searches one repository. The caller has established that the user may read it. */
   search(repository: Repository, userId: string, body: SearchBody): Promise<SearchOutcome>;
+  /**
+   * The ranking `search` is built on: the IDs of the best chunks with their scores, and
+   * nothing read from them. The repository must have been indexed.
+   */
+  rank(repository: Repository, userId: string, request: RankRequest): Promise<RankOutcome>;
 }
 
 export interface SearchServiceDependencies {
@@ -76,6 +98,7 @@ export function createSearchService(deps: SearchServiceDependencies): SearchServ
     query: string,
     userId: string,
     repositoryId: string,
+    feature: RankRequest['feature'],
   ): Promise<number[]> {
     const { model, dimensions } = client.embedding;
     const digest = createHash('sha256')
@@ -96,7 +119,7 @@ export function createSearchService(deps: SearchServiceDependencies): SearchServ
     }
 
     const [vector] = await client.embed([codeQueryText(query)], {
-      feature: 'search',
+      feature,
       priority: 'interactive',
       userId,
       repositoryId,
@@ -108,85 +131,99 @@ export function createSearchService(deps: SearchServiceDependencies): SearchServ
     return vector;
   }
 
-  return {
-    async search(repository, userId, body) {
-      if (repository.indexedCommitSha === null) {
-        throw new AppError(
-          'REPOSITORY_NOT_READY',
-          409,
-          'This repository has not been indexed yet.',
-        );
-      }
-      const repositoryId = repository.id;
-      const filter = scopeFilter(body.filters);
+  async function rank(
+    repository: Repository,
+    userId: string,
+    body: RankRequest,
+  ): Promise<RankOutcome> {
+    if (repository.indexedCommitSha === null) {
+      throw new AppError('REPOSITORY_NOT_READY', 409, 'This repository has not been indexed yet.');
+    }
+    const repositoryId = repository.id;
+    const filter = scopeFilter(body.filters);
 
-      // Whether the search by meaning can take part, and the query's vector if it can.
-      let semantic: SemanticStatus = 'not_requested';
-      let vector: number[] | null = null;
-      let embeddedChunks = 0;
-      let retryAt: Date | null = null;
-      if (ai !== null && allowsAiProcessing(repository)) {
-        embeddedChunks = await countEmbedded(db, repositoryId, ai.embedding.model);
-      }
-      if (body.mode !== 'lexical') {
-        if (ai === null) {
-          semantic = 'not_configured';
-        } else if (!allowsAiProcessing(repository)) {
-          semantic = 'ack_required';
-        } else if (embeddedChunks === 0) {
-          semantic = 'no_embeddings';
-        } else {
-          try {
-            vector = await queryVector(ai, body.query, userId, repositoryId);
-            semantic = (await countPending(db, repositoryId)) > 0 ? 'partial' : 'used';
-          } catch (error) {
-            if (error instanceof AiQuotaError) {
-              semantic = 'quota_exhausted';
-              retryAt = error.retryAt;
-            } else {
-              semantic = 'unavailable';
-              logger.warn(
-                { repositoryId, reason: error instanceof Error ? error.name : 'unknown' },
-                'the search query could not be embedded',
-              );
-            }
+    // Whether the search by meaning can take part, and the query's vector if it can.
+    let semantic: SemanticStatus = 'not_requested';
+    let vector: number[] | null = null;
+    let embeddedChunks = 0;
+    let retryAt: Date | null = null;
+    if (ai !== null && allowsAiProcessing(repository)) {
+      embeddedChunks = await countEmbedded(db, repositoryId, ai.embedding.model);
+    }
+    if (body.mode !== 'lexical') {
+      if (ai === null) {
+        semantic = 'not_configured';
+      } else if (!allowsAiProcessing(repository)) {
+        semantic = 'ack_required';
+      } else if (embeddedChunks === 0) {
+        semantic = 'no_embeddings';
+      } else {
+        try {
+          vector = await queryVector(ai, body.query, userId, repositoryId, body.feature);
+          semantic = (await countPending(db, repositoryId)) > 0 ? 'partial' : 'used';
+        } catch (error) {
+          if (error instanceof AiQuotaError) {
+            semantic = 'quota_exhausted';
+            retryAt = error.retryAt;
+          } else {
+            semantic = 'unavailable';
+            logger.warn(
+              { repositoryId, reason: error instanceof Error ? error.name : 'unknown' },
+              'the search query could not be embedded',
+            );
           }
         }
-        if (body.mode === 'semantic' && vector === null) {
-          throw semanticUnavailable(semantic, retryAt);
-        }
       }
+      if (body.mode === 'semantic' && vector === null) {
+        throw semanticUnavailable(semantic, retryAt);
+      }
+    }
 
-      const byWords = body.mode !== 'semantic';
-      const [nearest, lexical, symbols] = await Promise.all([
-        vector === null || ai === null
-          ? []
-          : nearestChunks(db, {
-              repositoryId,
-              model: ai.embedding.model,
-              vector,
-              filter,
-              limit: CANDIDATES,
-            }),
-        byWords
-          ? lexicalChunks(db, { repositoryId, query: body.query, filter, limit: CANDIDATES })
-          : [],
-        byWords
-          ? symbolChunks(db, {
-              repositoryId,
-              names: extractIdentifiers(body.query),
-              filter,
-              limit: CANDIDATES,
-            })
-          : [],
-      ]);
+    const byWords = body.mode !== 'semantic';
+    const [nearest, lexical, symbols] = await Promise.all([
+      vector === null || ai === null
+        ? []
+        : nearestChunks(db, {
+            repositoryId,
+            model: ai.embedding.model,
+            vector,
+            filter,
+            limit: CANDIDATES,
+          }),
+      byWords
+        ? lexicalChunks(db, { repositoryId, query: body.query, filter, limit: CANDIDATES })
+        : [],
+      byWords
+        ? symbolChunks(db, {
+            repositoryId,
+            names: extractIdentifiers(body.query),
+            filter,
+            limit: CANDIDATES,
+          })
+        : [],
+    ]);
 
-      const lists: RankedList[] = [
-        { source: 'vector', ids: nearest.map((row) => row.id) },
-        { source: 'lexical', ids: lexical.map((row) => row.id) },
-        { source: 'symbol', ids: symbols.map((row) => row.id) },
-      ];
-      const top = fuse(lists).slice(0, body.limit);
+    const lists: RankedList[] = [
+      { source: 'vector', ids: nearest.map((row) => row.id) },
+      { source: 'lexical', ids: lexical.map((row) => row.id) },
+      { source: 'symbol', ids: symbols.map((row) => row.id) },
+    ];
+    return { ranked: fuse(lists).slice(0, body.limit), semantic, embeddedChunks };
+  }
+
+  return {
+    rank,
+
+    async search(repository, userId, body) {
+      const repositoryId = repository.id;
+      const {
+        ranked: top,
+        semantic,
+        embeddedChunks,
+      } = await rank(repository, userId, {
+        ...body,
+        feature: 'search',
+      });
 
       const chunks = new Map(
         (

@@ -7,7 +7,12 @@ import { createGeminiProvider } from './gemini.js';
 import { createAiLimiter } from './limiter.js';
 import type { AiProvider, AiRole, RoleLimits } from './types.js';
 
-export { EMBEDDING_DIMENSIONS, type Ai, type AiCallContext } from './client.js';
+export {
+  EMBEDDING_DIMENSIONS,
+  type Ai,
+  type AiCallContext,
+  type AiGenerateResult,
+} from './client.js';
 export {
   MAX_EMBEDDING_CHARACTERS,
   codeQueryText,

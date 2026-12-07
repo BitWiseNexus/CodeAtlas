@@ -8,8 +8,11 @@ export type { AiRole };
  */
 export type AiPriority = 'interactive' | 'background';
 
-/** What a call is for; recorded with its usage. */
-export type AiFeature = 'embedding' | 'search' | 'check';
+/**
+ * What a call is for; recorded with its usage. `chat` is a chat answer and the embedding
+ * of a chat question; `chat_condense` rewrites a follow-up into a question of its own.
+ */
+export type AiFeature = 'embedding' | 'search' | 'check' | 'chat' | 'chat_condense';
 
 /** The requests and input tokens a role may use: per minute, and requests per day. */
 export interface RoleLimits {
@@ -50,8 +53,25 @@ export interface GenerateResult {
   outputTokens: number | null;
 }
 
+export interface StreamRequest extends GenerateRequest {
+  /** Aborting it ends the call; the service may still count what it already received. */
+  signal?: AbortSignal;
+}
+
+/**
+ * One piece of a streamed answer. Token counts are the service's running totals, when it
+ * says: the last piece that has them carries the whole call's.
+ */
+export interface StreamPart {
+  text: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+}
+
 export interface LlmProvider {
   generate(request: GenerateRequest): Promise<GenerateResult>;
+  /** The answer in pieces as it is written. Fails with `AiProviderError` like `generate`. */
+  stream(request: StreamRequest): AsyncIterable<StreamPart>;
   /** Whether the service knows the model. Used once at startup. */
   hasModel(model: string): Promise<boolean>;
 }
@@ -67,9 +87,16 @@ export type AiProvider = EmbeddingProvider & LlmProvider;
  * - `denied`: the key was refused or may not use the model.
  * - `model_not_found`: the configured model ID does not exist (any more).
  * - `blocked`: the service returned no answer, for example because of a safety filter.
+ * - `aborted`: the caller cancelled the call (a streamed answer nobody waits for any more).
  */
 export type AiProviderErrorKind =
-  'rate_limited' | 'unavailable' | 'invalid_request' | 'denied' | 'model_not_found' | 'blocked';
+  | 'rate_limited'
+  | 'unavailable'
+  | 'invalid_request'
+  | 'denied'
+  | 'model_not_found'
+  | 'blocked'
+  | 'aborted';
 
 /** What a provider throws. Its message never contains the request or the key. */
 export class AiProviderError extends Error {
@@ -78,16 +105,26 @@ export class AiProviderError extends Error {
   readonly daily: boolean;
   /** For `rate_limited`: how long the service asked to wait, if it said. */
   readonly retryAfterMs: number | null;
+  /**
+   * For the log: the HTTP status the service answered with, or the class name of what was
+   * thrown instead (`TypeError`, `AbortError`, ...). Never a message.
+   */
+  readonly origin: { status: number | null; name: string | null };
 
   constructor(
     kind: AiProviderErrorKind,
-    options: { daily?: boolean; retryAfterMs?: number | null } = {},
+    options: {
+      daily?: boolean;
+      retryAfterMs?: number | null;
+      origin?: { status: number | null; name: string | null };
+    } = {},
   ) {
     super(`The AI service call failed (${kind})`);
     this.name = 'AiProviderError';
     this.kind = kind;
     this.daily = options.daily ?? false;
     this.retryAfterMs = options.retryAfterMs ?? null;
+    this.origin = options.origin ?? { status: null, name: null };
   }
 }
 

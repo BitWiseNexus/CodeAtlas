@@ -5,6 +5,8 @@ import {
   type AiProviderErrorKind,
   type EmbedRequest,
   type GenerateRequest,
+  type StreamPart,
+  type StreamRequest,
 } from '../src/ai/types.js';
 
 /** FNV-1a: a small, stable hash that puts a word into one of the vector's dimensions. */
@@ -76,6 +78,19 @@ export interface FakeAiProvider extends AiProvider {
   missingModels: Set<string>;
   /** What `generate` answers. */
   answer: string;
+  /** Every streaming request received, oldest first, without its signal. */
+  readonly streamCalls: Omit<StreamRequest, 'signal'>[];
+  /** The pieces `stream` answers with, in order. */
+  streamParts: string[];
+  /** Makes a stream fail as unreachable after this many pieces. */
+  streamFailAfter: number | null;
+  /** Streams that ended because their signal was aborted. */
+  abortedStreams: number;
+  /**
+   * Makes the next stream stop after its first piece until `release` is called or the
+   * call is aborted. `reached` resolves when it has stopped there.
+   */
+  pauseNextStream(): { reached: Promise<void>; release: () => void };
   reset(): void;
 }
 
@@ -86,6 +101,7 @@ export function createFakeAiProvider(): FakeAiProvider {
   let refused: ((text: string) => boolean) | null = null;
   let noBatches = false;
   const succeeded: string[] = [];
+  let pause: { reached: () => void; released: Promise<void> } | null = null;
 
   const takeFailure = (): AiProviderError | null => permanent ?? failures.shift() ?? null;
 
@@ -94,8 +110,25 @@ export function createFakeAiProvider(): FakeAiProvider {
     generateCalls: [],
     missingModels: new Set(),
     answer: 'OK',
+    streamCalls: [],
+    streamParts: ['OK'],
+    streamFailAfter: null,
+    abortedStreams: 0,
 
     embeddedTexts: () => [...succeeded],
+
+    pauseNextStream() {
+      let reached: () => void = () => undefined;
+      let release: () => void = () => undefined;
+      const reachedPromise = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      pause = { reached, released };
+      return { reached: reachedPromise, release };
+    },
 
     fail(kind, options = {}) {
       const error = () =>
@@ -130,6 +163,11 @@ export function createFakeAiProvider(): FakeAiProvider {
       provider.generateCalls.length = 0;
       provider.missingModels.clear();
       provider.answer = 'OK';
+      provider.streamCalls.length = 0;
+      provider.streamParts = ['OK'];
+      provider.streamFailAfter = null;
+      provider.abortedStreams = 0;
+      pause = null;
     },
 
     embed(request) {
@@ -162,6 +200,53 @@ export function createFakeAiProvider(): FakeAiProvider {
         inputTokens: Math.ceil(request.prompt.length / 4),
         outputTokens: Math.ceil(provider.answer.length / 4),
       });
+    },
+
+    async *stream(request): AsyncGenerator<StreamPart> {
+      const { signal, ...rest } = request;
+      provider.streamCalls.push(rest);
+      const failure = takeFailure();
+      if (failure !== null) {
+        throw failure;
+      }
+      const stopped = pause;
+      pause = null;
+      const aborted = () => {
+        provider.abortedStreams += 1;
+        return new AiProviderError('aborted');
+      };
+
+      const parts = [...provider.streamParts];
+      let written = '';
+      for (let index = 0; index < parts.length; index += 1) {
+        if (signal?.aborted === true) {
+          throw aborted();
+        }
+        if (provider.streamFailAfter !== null && index >= provider.streamFailAfter) {
+          throw new AiProviderError('unavailable');
+        }
+        const text = parts[index] ?? '';
+        written += text;
+        const last = index === parts.length - 1;
+        yield {
+          text,
+          inputTokens: last ? Math.ceil(request.prompt.length / 4) : null,
+          outputTokens: last ? Math.ceil(written.length / 4) : null,
+        };
+        if (index === 0 && stopped !== null) {
+          stopped.reached();
+          const abortedWhileStopped = new Promise<void>((resolve) => {
+            if (signal?.aborted === true) {
+              resolve();
+            }
+            signal?.addEventListener('abort', () => resolve(), { once: true });
+          });
+          await Promise.race([stopped.released, abortedWhileStopped]);
+        }
+      }
+      if (signal?.aborted === true) {
+        throw aborted();
+      }
     },
 
     hasModel(model) {

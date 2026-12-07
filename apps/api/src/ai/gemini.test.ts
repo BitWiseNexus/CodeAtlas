@@ -51,6 +51,15 @@ describe('classifyGeminiError', () => {
     expect(classifyGeminiError('boom').kind).toBe('unavailable');
   });
 
+  it('keeps the status or the kind of what was thrown, for the log', () => {
+    expect(classifyGeminiError(apiError(503)).origin).toEqual({ status: 503, name: 'ApiError' });
+    expect(classifyGeminiError(new TypeError('fetch failed')).origin).toEqual({
+      status: null,
+      name: 'TypeError',
+    });
+    expect(classifyGeminiError('boom').origin).toEqual({ status: null, name: 'string' });
+  });
+
   it('passes on nothing of what the service or the SDK said', () => {
     const secret = 'AIzaSyExampleKeyThatMustNotLeak0123456789';
     const failure = classifyGeminiError(apiError(400, `bad request for key ${secret}`));

@@ -30,6 +30,7 @@ model User {
   repositories     Repository[]
   activityEvents   ActivityEvent[]
   aiUsage          AiUsage[]
+  chatSessions     ChatSession[]
 
   @@map("users")
 }
@@ -134,6 +135,7 @@ model Repository {
   references     SymbolReference[]
   activityEvents ActivityEvent[]
   aiUsage        AiUsage[]
+  chatSessions   ChatSession[]
 
   @@unique([userId, githubRepoId])
   @@index([githubRepoId])
@@ -485,4 +487,66 @@ model AiUsage {
   @@index([createdAt])
   @@index([model, createdAt])
   @@map("ai_usage")
+}
+
+enum ChatRole {
+  user
+  assistant
+
+  @@map("chat_role")
+}
+
+enum MessageStatus {
+  streaming
+  complete
+  error
+
+  @@map("message_status")
+}
+
+/// A conversation of one user about one repository. Kept until the user deletes it or the
+/// repository is disconnected.
+model ChatSession {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  repositoryId String   @map("repository_id") @db.Uuid
+  /// The first question, shortened, until the user renames the session.
+  title        String
+  /// `{ pathPrefix }`, or null for the whole repository.
+  scope        Json?
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  repository Repository    @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  messages   ChatMessage[]
+
+  @@index([userId, repositoryId, updatedAt(sort: Desc)])
+  @@map("chat_sessions")
+}
+
+/// A question or an answer. Answers keep the sources they cite with path and lines copied,
+/// so they stay readable after the repository is indexed again.
+model ChatMessage {
+  id            String        @id @default(uuid(7)) @db.Uuid
+  sessionId     String        @map("session_id") @db.Uuid
+  role          ChatRole
+  content       String
+  status        MessageStatus
+  /// `[{ ref, chunkId, path, startLine, endLine }]`, validated against the sources sent.
+  citations     Json          @default("[]")
+  commitSha     String?       @map("commit_sha")
+  /// Counts and settings of the retrieval, for debugging and evaluation. Never content.
+  retrievalMeta Json?         @map("retrieval_meta")
+  model         String?
+  inputTokens   Int?          @map("input_tokens")
+  outputTokens  Int?          @map("output_tokens")
+  /// False when the answer cites none of the sources it was given.
+  grounded      Boolean?
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  session ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt])
+  @@map("chat_messages")
 }

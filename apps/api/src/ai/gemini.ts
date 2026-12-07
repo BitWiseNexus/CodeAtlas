@@ -1,4 +1,4 @@
-import { ApiError, GoogleGenAI } from '@google/genai';
+import { ApiError, GoogleGenAI, type GenerateContentResponse } from '@google/genai';
 import { AiProviderError, type AiProvider } from './types.js';
 
 /** How long one call may take before it counts as unreachable. */
@@ -23,32 +23,37 @@ export function classifyGeminiError(error: unknown): AiProviderError {
   }
   if (!(error instanceof ApiError)) {
     // A timeout, an aborted request or no connection at all.
-    return new AiProviderError('unavailable');
+    return new AiProviderError('unavailable', {
+      origin: { status: null, name: error instanceof Error ? error.name : typeof error },
+    });
   }
   const message = error.message;
+  const origin = { status: error.status, name: 'ApiError' };
   if (error.status === 429) {
     const delay = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/.exec(message);
     return new AiProviderError('rate_limited', {
       daily: /per\s?day/i.test(message),
       retryAfterMs: delay?.[1] === undefined ? null : Math.ceil(Number(delay[1]) * 1000),
+      origin,
     });
   }
   if (error.status === 401 || error.status === 403) {
-    return new AiProviderError('denied');
+    return new AiProviderError('denied', { origin });
   }
   if (error.status === 404) {
-    return new AiProviderError('model_not_found');
+    return new AiProviderError('model_not_found', { origin });
   }
   if (error.status === 400) {
     // The service answers a wrong key with 400, not 401.
     return new AiProviderError(
       /API_KEY_INVALID|API key not valid/i.test(message) ? 'denied' : 'invalid_request',
+      { origin },
     );
   }
   if (error.status === 408 || error.status >= 500) {
-    return new AiProviderError('unavailable');
+    return new AiProviderError('unavailable', { origin });
   }
-  return new AiProviderError('invalid_request');
+  return new AiProviderError('invalid_request', { origin });
 }
 
 /**
@@ -103,6 +108,42 @@ export function createGeminiProvider(apiKey: string): AiProvider {
         };
       } catch (error) {
         throw classifyGeminiError(error);
+      }
+    },
+
+    async *stream({ model, system, prompt, temperature, maxOutputTokens, signal }) {
+      let pieces: AsyncGenerator<GenerateContentResponse>;
+      try {
+        pieces = await client.models.generateContentStream({
+          model,
+          contents: prompt,
+          config: {
+            ...(system === undefined ? {} : { systemInstruction: system }),
+            ...(temperature === undefined ? {} : { temperature }),
+            ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+            ...(signal === undefined ? {} : { abortSignal: signal }),
+            // The SDK keeps this deadline armed while the answer is read: it bounds the
+            // whole answer, not only the wait for its first piece.
+            httpOptions: { timeout: GENERATE_TIMEOUT_MS, retryOptions: NO_RETRIES },
+          },
+        });
+      } catch (error) {
+        throw signal?.aborted === true
+          ? new AiProviderError('aborted')
+          : classifyGeminiError(error);
+      }
+      try {
+        for await (const piece of pieces) {
+          yield {
+            text: piece.text ?? '',
+            inputTokens: piece.usageMetadata?.promptTokenCount ?? null,
+            outputTokens: piece.usageMetadata?.candidatesTokenCount ?? null,
+          };
+        }
+      } catch (error) {
+        throw signal?.aborted === true
+          ? new AiProviderError('aborted')
+          : classifyGeminiError(error);
       }
     },
 

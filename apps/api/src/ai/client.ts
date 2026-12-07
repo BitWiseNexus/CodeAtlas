@@ -58,6 +58,19 @@ export interface AiGenerateResult {
   outputTokens: number | null;
 }
 
+export interface AiStreamOptions {
+  /** Receives each new piece of the answer. Must not throw. */
+  onText: (text: string) => void;
+  signal?: AbortSignal;
+}
+
+/** How one counted call may be tried again. */
+interface CallOptions {
+  /** False once trying again would repeat something the caller has already received. */
+  retryable?: () => boolean;
+  signal?: AbortSignal;
+}
+
 /**
  * The one way the application talks to the AI service. Every call is counted against the
  * shared budget first, retried when the service is briefly unreachable, and recorded.
@@ -78,6 +91,16 @@ export interface Ai {
    * answers instead and the result says so.
    */
   generate(request: AiGenerateRequest, context: AiCallContext): Promise<AiGenerateResult>;
+  /**
+   * Like `generate`, but hands the answer to `onText` piece by piece as it is written, and
+   * resolves with the whole of it. A call is tried again only while nothing has been handed
+   * on. Aborting `signal` ends it with `AiCallError('aborted')`.
+   */
+  stream(
+    request: AiGenerateRequest,
+    context: AiCallContext,
+    options: AiStreamOptions,
+  ): Promise<AiGenerateResult>;
   /** Today's use of each role, with the limits. */
   usage(): Promise<AiUsage>;
   /** Asks the service whether the configured models exist, and logs what is wrong. */
@@ -140,6 +163,7 @@ export function createAi(deps: AiDependencies): Ai {
     context: AiCallContext,
     send: (model: string) => Promise<T>,
     outputTokens: (result: T) => number,
+    options: CallOptions = {},
   ): Promise<T> {
     const model = models[role];
     const reserved = await limiter.acquire(role, cost, context.priority);
@@ -150,7 +174,14 @@ export function createAi(deps: AiDependencies): Ai {
     let failure: AiProviderError | null = null;
     for (let attempt = 0; attempt <= RETRIES; attempt += 1) {
       if (attempt > 0) {
+        if (options.retryable?.() === false) {
+          break;
+        }
         await sleep(retryDelayMs * 2 ** (attempt - 1) * (1 + Math.random() / 2));
+        if (options.signal?.aborted === true) {
+          failure = new AiProviderError('aborted');
+          break;
+        }
       }
       try {
         const result = await send(model);
@@ -164,6 +195,10 @@ export function createAi(deps: AiDependencies): Ai {
         });
         return result;
       } catch (error) {
+        if (options.signal?.aborted === true) {
+          failure = new AiProviderError('aborted');
+          break;
+        }
         failure = error instanceof AiProviderError ? error : new AiProviderError('unavailable');
         if (!(error instanceof AiProviderError)) {
           // Not something the provider is meant to throw: a bug worth seeing.
@@ -176,7 +211,16 @@ export function createAi(deps: AiDependencies): Ai {
     }
 
     const kind = failure?.kind ?? 'unavailable';
-    await record(context, model, { inputTokens: 0, outputTokens: 0, errorCode: kind });
+    await record(context, model, {
+      // A cancelled call has been received, and is presumably charged, all the same.
+      inputTokens: kind === 'aborted' ? cost.tokens : 0,
+      outputTokens: 0,
+      errorCode: kind,
+    });
+    if (kind === 'aborted') {
+      logger.debug({ role, feature: context.feature }, 'AI call cancelled by the caller');
+      throw new AiCallError('aborted');
+    }
     if (failure?.kind === 'rate_limited') {
       // The service's count and ours disagree. Keep everyone away until it can work again.
       const scope = failure.daily ? 'day' : 'minute';
@@ -187,8 +231,30 @@ export function createAi(deps: AiDependencies): Ai {
       );
       throw new AiQuotaError(scope, until);
     }
-    logger.warn({ role, feature: context.feature, kind }, 'AI call failed');
+    logger.warn(
+      {
+        role,
+        feature: context.feature,
+        kind,
+        status: failure?.origin.status ?? null,
+        thrown: failure?.origin.name ?? null,
+      },
+      'AI call failed',
+    );
     throw new AiCallError(kind === 'rate_limited' ? 'unavailable' : kind);
+  }
+
+  /** The request as the provider takes it, for the model of the role that answers. */
+  function providerRequest(model: string, request: AiGenerateRequest) {
+    return {
+      model,
+      prompt: request.prompt,
+      ...(request.system === undefined ? {} : { system: request.system }),
+      ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+      ...(request.maxOutputTokens === undefined
+        ? {}
+        : { maxOutputTokens: request.maxOutputTokens }),
+    };
   }
 
   async function generateWith(
@@ -202,16 +268,7 @@ export function createAi(deps: AiDependencies): Ai {
       role,
       { requests: 1, tokens },
       context,
-      (model) =>
-        provider.generate({
-          model,
-          prompt: request.prompt,
-          ...(request.system === undefined ? {} : { system: request.system }),
-          ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
-          ...(request.maxOutputTokens === undefined
-            ? {}
-            : { maxOutputTokens: request.maxOutputTokens }),
-        }),
+      (model) => provider.generate(providerRequest(model, request)),
       (answer) => answer.outputTokens ?? 0,
     );
     return {
@@ -222,6 +279,79 @@ export function createAi(deps: AiDependencies): Ai {
       inputTokens: result.inputTokens,
       outputTokens: result.outputTokens,
     };
+  }
+
+  async function streamWith(
+    role: 'fast' | 'quality',
+    request: AiGenerateRequest,
+    context: AiCallContext,
+    options: AiStreamOptions,
+    downgraded: boolean,
+  ): Promise<AiGenerateResult> {
+    const tokens = estimateTokens(`${request.system ?? ''}${request.prompt}`);
+    let handedOn = false;
+    const result = await call(
+      role,
+      { requests: 1, tokens },
+      context,
+      async (model) => {
+        let text = '';
+        let inputTokens: number | null = null;
+        let outputTokens: number | null = null;
+        const parts = provider.stream({
+          ...providerRequest(model, request),
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+        });
+        for await (const part of parts) {
+          if (part.text !== '') {
+            text += part.text;
+            handedOn = true;
+            options.onText(part.text);
+          }
+          inputTokens = part.inputTokens ?? inputTokens;
+          outputTokens = part.outputTokens ?? outputTokens;
+        }
+        if (options.signal?.aborted === true) {
+          throw new AiProviderError('aborted');
+        }
+        if (text === '') {
+          throw new AiProviderError('blocked');
+        }
+        return { text, inputTokens, outputTokens };
+      },
+      (answer) => answer.outputTokens ?? 0,
+      {
+        retryable: () => !handedOn,
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      },
+    );
+    return {
+      text: result.text,
+      role,
+      model: models[role],
+      downgraded,
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+    };
+  }
+
+  /**
+   * Runs a call of the requested role. When the `quality` role has no requests left today,
+   * runs it again with `fast`: nothing was sent the first time, so nothing is repeated.
+   */
+  async function withDowngrade(
+    role: 'fast' | 'quality',
+    run: (role: 'fast' | 'quality', downgraded: boolean) => Promise<AiGenerateResult>,
+  ): Promise<AiGenerateResult> {
+    try {
+      return await run(role, false);
+    } catch (error) {
+      if (role === 'quality' && error instanceof AiQuotaError && error.scope === 'day') {
+        logger.warn('the quality model has no requests left today; the fast model answers');
+        return run('fast', true);
+      }
+      throw error;
+    }
   }
 
   return {
@@ -267,16 +397,16 @@ export function createAi(deps: AiDependencies): Ai {
       return result.vectors;
     },
 
-    async generate(request, context) {
-      try {
-        return await generateWith(request.role, request, context, false);
-      } catch (error) {
-        if (request.role === 'quality' && error instanceof AiQuotaError && error.scope === 'day') {
-          logger.warn('the quality model has no requests left today; the fast model answers');
-          return generateWith('fast', request, context, true);
-        }
-        throw error;
-      }
+    generate(request, context) {
+      return withDowngrade(request.role, (role, downgraded) =>
+        generateWith(role, request, context, downgraded),
+      );
+    },
+
+    stream(request, context, options) {
+      return withDowngrade(request.role, (role, downgraded) =>
+        streamWith(role, request, context, options, downgraded),
+      );
     },
 
     async usage() {

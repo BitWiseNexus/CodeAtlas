@@ -354,6 +354,116 @@ describe('generate', () => {
   });
 });
 
+describe('stream', () => {
+  const CHAT: AiCallContext = { feature: 'chat', priority: 'interactive' };
+
+  function collect() {
+    const pieces: string[] = [];
+    return { pieces, onText: (text: string) => pieces.push(text) };
+  }
+
+  it('hands the answer on piece by piece and resolves with the whole of it', async () => {
+    provider.streamParts = ['Sessions ', 'are renewed ', 'in refreshToken [S1].'];
+    const { pieces, onText } = collect();
+
+    const result = await ai.stream(
+      { role: 'fast', system: 'Rules.', prompt: 'Where are sessions renewed?', temperature: 0.2 },
+      CHAT,
+      { onText },
+    );
+
+    expect(pieces).toEqual(['Sessions ', 'are renewed ', 'in refreshToken [S1].']);
+    expect(result).toEqual({
+      text: 'Sessions are renewed in refreshToken [S1].',
+      role: 'fast',
+      model: 'test-fast',
+      downgraded: false,
+      inputTokens: 7,
+      outputTokens: 11,
+    });
+    expect(provider.streamCalls).toEqual([
+      {
+        model: 'test-fast',
+        system: 'Rules.',
+        prompt: 'Where are sessions renewed?',
+        temperature: 0.2,
+      },
+    ]);
+    expect(await limiter.snapshot('fast')).toMatchObject({ requestsToday: 1, tokensToday: 7 });
+    expect(await usageRows()).toMatchObject([
+      { feature: 'chat', model: 'test-fast', inputTokens: 7, outputTokens: 11, success: true },
+    ]);
+  });
+
+  it('tries again while nothing has been handed on', async () => {
+    provider.fail('unavailable');
+    const { pieces, onText } = collect();
+
+    const result = await ai.stream({ role: 'fast', prompt: 'q' }, CHAT, { onText });
+
+    expect(result.text).toBe('OK');
+    expect(pieces).toEqual(['OK']);
+    expect(provider.streamCalls).toHaveLength(2);
+  });
+
+  it('never tries again once part of the answer has been handed on', async () => {
+    provider.streamParts = ['first ', 'second'];
+    provider.streamFailAfter = 1;
+    const { pieces, onText } = collect();
+
+    await expect(ai.stream({ role: 'fast', prompt: 'q' }, CHAT, { onText })).rejects.toMatchObject({
+      name: 'AiCallError',
+      kind: 'unavailable',
+    });
+    expect(pieces).toEqual(['first ']);
+    expect(provider.streamCalls).toHaveLength(1);
+    expect(await usageRows()).toMatchObject([{ success: false, errorCode: 'unavailable' }]);
+  });
+
+  it('ends with an aborted error, not tried again, when the signal is aborted', async () => {
+    provider.streamParts = ['first ', 'second'];
+    const paused = provider.pauseNextStream();
+    const controller = new AbortController();
+    const { pieces, onText } = collect();
+
+    const answer = ai.stream({ role: 'fast', prompt: 'a question' }, CHAT, {
+      onText,
+      signal: controller.signal,
+    });
+    await paused.reached;
+    controller.abort();
+
+    await expect(answer).rejects.toEqual(new AiCallError('aborted'));
+    expect(pieces).toEqual(['first ']);
+    expect(provider.abortedStreams).toBe(1);
+    expect(provider.streamCalls).toHaveLength(1);
+    // The service received the question, so it counts.
+    expect(await usageRows()).toMatchObject([
+      { success: false, errorCode: 'aborted', inputTokens: 3 },
+    ]);
+  });
+
+  it('fails as blocked when the service writes nothing', async () => {
+    provider.streamParts = [];
+
+    await expect(
+      ai.stream({ role: 'fast', prompt: 'q' }, CHAT, { onText: () => undefined }),
+    ).rejects.toEqual(new AiCallError('blocked'));
+  });
+
+  it('refuses without calling the service when the budget is spent', async () => {
+    provider.fail('rate_limited', { daily: true });
+    await expect(
+      ai.stream({ role: 'fast', prompt: 'q' }, CHAT, { onText: () => undefined }),
+    ).rejects.toBeInstanceOf(AiQuotaError);
+
+    await expect(
+      ai.stream({ role: 'fast', prompt: 'q' }, CHAT, { onText: () => undefined }),
+    ).rejects.toMatchObject({ name: 'AiQuotaError', scope: 'day' });
+    expect(provider.streamCalls).toHaveLength(1);
+  });
+});
+
 describe('usage', () => {
   it("reports each role's model, limits and use today", async () => {
     await ai.embed(['one', 'two'], BACKGROUND);

@@ -19,6 +19,8 @@ import { createAuthRouter } from './modules/auth/routes.js';
 import { createAuthService } from './modules/auth/service.js';
 import { createGithubModule } from './modules/github/index.js';
 import { createGithubRouter } from './modules/github/routes.js';
+import { createChatRouter } from './modules/chat/routes.js';
+import { createChatService } from './modules/chat/service.js';
 import { createGraphRouter } from './modules/graph/routes.js';
 import { createGraphService } from './modules/graph/service.js';
 import { createGithubDiscoveryService } from './modules/github/service.js';
@@ -111,6 +113,7 @@ export function createApp(deps: AppDependencies): Express {
     ...(deps.aiProvider === undefined ? {} : { provider: deps.aiProvider }),
   });
   const search = createSearchService({ db, redis, logger, ai });
+  const chat = createChatService({ db, redis, logger, ai, search, code });
   const discovery = createGithubDiscoveryService({
     github,
     findConnected: (userId, githubRepoIds) => repositories.findConnected(userId, githubRepoIds),
@@ -166,6 +169,7 @@ export function createApp(deps: AppDependencies): Express {
   api.use('/repositories', createCodeRouter({ code, requireRepositoryAccess }));
   api.use('/repositories', createGraphRouter({ graph, requireRepositoryAccess }));
   api.use('/repositories', createSearchRouter({ search, requireRepositoryAccess, redis, logger }));
+  api.use('/repositories', createChatRouter({ chat, requireRepositoryAccess, redis, logger }));
 
   app.use('/api/v1', api);
 
