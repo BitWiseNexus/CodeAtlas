@@ -290,6 +290,9 @@ describe('a full index run', () => {
           filesChanged: TOTAL,
           symbols: 1,
           chunks: INDEXABLE.length,
+          // `src/index.ts` imports `add` from `src/math.ts` and calls it.
+          dependencies: 1,
+          references: 1,
         },
         userId: null,
       },

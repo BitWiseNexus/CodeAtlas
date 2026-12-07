@@ -4,6 +4,8 @@ import {
   chunkTypeLabel,
   lineCountText,
   parseStatusText,
+  referenceKindLabel,
+  resolutionLabel,
   symbolKindLabel,
 } from './labels';
 
@@ -19,6 +21,17 @@ describe('parseStatusText', () => {
     expect(parseStatusText('skipped', 'binary')).toBe('Not indexed: Binary file');
     expect(parseStatusText('skipped', 'some_new_reason')).toBe('Not indexed: some_new_reason');
     expect(parseStatusText('skipped', null)).toBe('Not indexed');
+  });
+});
+
+describe('uses of names', () => {
+  it('says how a name is used and how surely it was found', () => {
+    expect(referenceKindLabel('call')).toBe('call');
+    expect(referenceKindLabel('instantiate')).toBe('new');
+    expect(referenceKindLabel('type_ref')).toBe('type');
+    expect(resolutionLabel('import_resolved')).toBe('Found by following the imports');
+    expect(resolutionLabel('name_match')).toMatch(/^Matched by name only/);
+    expect(resolutionLabel('unresolved')).toBe('Not found in this repository');
   });
 });
 

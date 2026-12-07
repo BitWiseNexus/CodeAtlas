@@ -2,7 +2,7 @@
 
 AI-powered GitHub repository intelligence. CodeAtlas connects to a GitHub repository, indexes its code into symbols, dependency relationships and embeddings, and answers questions about it with references to the actual files and lines.
 
-> **Status: early development.** You can sign in with GitHub, connect repositories (ones the GitHub App is installed on, or public ones by address) and have them indexed: a background worker downloads a snapshot of the tracked branch, decides which files are worth indexing, parses TypeScript, JavaScript and Python into symbols and splits every indexed file into chunks. A file explorer shows the result. The dependency graph, search and the AI features are not implemented yet.
+> **Status: early development.** You can sign in with GitHub, connect repositories (ones the GitHub App is installed on, or public ones by address) and have them indexed: a background worker downloads a snapshot of the tracked branch, decides which files are worth indexing, parses TypeScript, JavaScript and Python into symbols, splits every indexed file into chunks, and works out which file imports which and which symbol uses which. A file explorer shows the result. Search and the AI features are not implemented yet.
 
 ## Stack
 
@@ -144,9 +144,10 @@ What a run does at this stage:
 1. Looks up the commit the tracked branch points at and downloads GitHub's snapshot (a `tar.gz`) of exactly that commit into a temporary directory, which is removed again when the run ends, whether it succeeded or failed.
 2. Lists every file with its size and git blob hash, and decides which ones to index.
 3. Parses the files to index and splits them into chunks (see [Parsing and chunking](#parsing-and-chunking)). Files that have not changed since the last run keep what was stored for them.
-4. Replaces the repository's file list, symbols and chunks in the database in one step and marks the repository **Ready**. A run that fails leaves the previous index as it was.
+4. Works out where every import and every used name leads (see [Dependency graph](#dependency-graph)). This is done for the whole repository whenever a run changes anything, because a file that did not change may import one that did.
+5. Replaces the repository's file list, symbols, chunks and graph in the database in one step and marks the repository **Ready**. A run that fails leaves the previous index as it was.
 
-For every file the database holds its path, language (from the file name), size, line count, hash and, for files that are left out, the reason. For indexed files it also holds their symbols and their text, cut into chunks, after the redaction described below. Nothing is sent to an AI service yet.
+For every file the database holds its path, language (from the file name), size, line count, hash and, for files that are left out, the reason. For indexed files it also holds their symbols and their text, cut into chunks, after the redaction described below, and for parsed files what they import and which names their symbols use. Nothing is sent to an AI service yet.
 
 Files that are left out, with the reason shown on the repository's page:
 
@@ -181,13 +182,43 @@ The snapshot is treated as untrusted input. Its entries are never written under 
 
 **Secrets.** Before a file is parsed, anything in it that looks like a credential is replaced with `[REDACTED]`: private key blocks, tokens in well-known formats (AWS, GitHub, Google, Slack, Stripe, npm, `sk-…` keys, JSON Web Tokens), passwords inside URLs, and random-looking values assigned to names such as `password`, `secret`, `api_key` or `token`. Everything stored and shown is derived from the redacted text, and only the number of replacements is logged. This is a best-effort safety net on top of the path rules above, not a guarantee: a secret that matches none of the patterns is stored as written. Keep secrets out of repositories you index.
 
+### Dependency graph
+
+For TypeScript, JavaScript and Python files CodeAtlas records two kinds of relationship. Both are read from the syntax alone: there is no type checker and nothing is executed.
+
+**Which file imports which.** Every `import`, re-export (`export … from`), `require(…)` and `import(…)` with a literal path is recorded with the names it takes, and then followed:
+
+| Language                  | What is followed                                                                                                                                                                                                                                     |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TypeScript and JavaScript | Relative paths, with the usual extension and `index` file lookup (a `.js` path finds the `.ts` file it was compiled from); `baseUrl` and `paths` of the nearest `tsconfig.json` or `jsconfig.json`, including one it `extends` inside the repository |
+| Python                    | Relative imports (`from . import x`, `from ..pkg import y`); absolute imports of modules found in the repository, looked for in each directory above the importing file and in a `src/` directory there; `__init__.py` for packages                  |
+
+An import ends in one of three ways: at a **file** of the repository, at an **external package** (recorded by name, such as `react` or `numpy`), or **nowhere**: a path that looks local but matches no indexed file. The last usually means a file that is generated and not committed, or a broken import.
+
+**Which symbol uses which.** Inside each function, method or class, CodeAtlas records the names that are called, constructed with `new`, extended, implemented, mentioned as a type or rendered as a component. Each is then looked up, and the answer says how it was found:
+
+| Level             | Meaning                                                                                          |
+| ----------------- | ------------------------------------------------------------------------------------------------ |
+| `import_resolved` | The name was imported, and the import was followed (through up to five re-exports) to the symbol |
+| `same_file`       | The symbol is defined in the same file                                                           |
+| `name_match`      | Exactly one exported symbol in the repository has this name. A guess, and shown as one           |
+| `unresolved`      | Not found: usually a function of a package or of the language itself                             |
+
+What this does not see:
+
+- Calls on a value whose type would have to be known (`items.map(…)`, `router.get(…)`, `self.client.send(…)`) are not recorded, and inherited members are not found. "Used by" therefore lists the uses that were found, not necessarily all of them.
+- Packages of the repository's own workspace (an import of `@scope/shared` in a monorepo) are recorded as external packages, not followed to their source files.
+- `exports` and `imports` maps in `package.json`, `rootDirs`, Python namespace packages, changes to `sys.path` and `__all__` are not taken into account.
+- At most 2,000 imports and 5,000 uses are recorded per file.
+
 ### Browsing the code
 
 **Browse files** on a repository's page opens the explorer (`/repos/<id>/files`):
 
 - a file tree that loads one folder at a time and also lists the files that were left out, with the reason;
 - the indexed text of the selected file with line numbers, and a switch that marks where each chunk begins;
-- the file's symbols as an outline; selecting one highlights its lines and shows its signature and documentation;
+- the file's symbols as an outline; selecting one highlights its lines and shows its signature and documentation, followed by **Used by** and **Uses**: where the symbol is used and what it uses, each with the kind of use, the file and line, and a note when the match was made by name only;
+- **Imports** (files of the repository with the names taken from them, packages, and imports that were not found) and **Imported by** for the selected file; every file listed opens in the explorer;
 - a search over symbol names across the repository.
 
 The explorer shows what was indexed, so redacted values appear as `[REDACTED]` and the text is that of the last completed run. Code is displayed as plain text without syntax highlighting. The selected file and symbol are part of the address, so a view can be bookmarked; symbol links stop working once the file is indexed again after a change.
@@ -274,7 +305,8 @@ If `TOKEN_ENCRYPTION_KEY` is lost or changed, the stored GitHub tokens can no lo
 - `POST`, `PUT`, `PATCH` and `DELETE` requests must carry `X-Requested-With: codeatlas` and an `Origin` header equal to `WEB_ORIGIN`; otherwise the answer is `403 CSRF_REJECTED`.
 - A route with a repository ID in its path answers `404 NOT_FOUND` when the repository is not yours, and `403 REPOSITORY_ACCESS_REVOKED` when GitHub no longer grants access to it. Connecting a repository twice answers `409 CONFLICT`.
 - `POST /repositories/:id/index-runs` answers `202` with the run it started, or `200` with the run already under way. A repository can be indexed ten times an hour.
-- `GET /repositories/:id/files?path=` lists one level of the file tree, `GET /repositories/:id/files/:fileId` returns a file's symbols and chunk ranges, and `GET /repositories/:id/files/:fileId/content` its indexed text (`422 UNSUPPORTED` for a file that was left out). `GET /repositories/:id/symbols?q=` looks symbols up by name and `GET /repositories/:id/symbols/:symbolId` returns one with its members.
+- `GET /repositories/:id/files?path=` lists one level of the file tree, `GET /repositories/:id/files/:fileId` returns a file's symbols and chunk ranges, and `GET /repositories/:id/files/:fileId/content` its indexed text (`422 UNSUPPORTED` for a file that was left out). `GET /repositories/:id/symbols?q=` looks symbols up by name and `GET /repositories/:id/symbols/:symbolId` returns one with its members and up to 100 each of its callers and callees, with the full counts.
+- `GET /repositories/:id/files/:fileId/dependencies` lists what a file imports (files, packages, imports not found). `GET /repositories/:id/files/:fileId/dependents?depth=` lists the files that import it, directly or through up to `depth` steps (1 to 5, default 1; at most 500 files, with `truncated` set when there are more). `GET /repositories/:id/graph?level=&pathPrefix=&depth=` returns nodes and weighted edges for files (`level=file`) or for directories grouped `depth` levels below `pathPrefix` (`level=directory`, the default), at most 200 nodes and 2,000 edges.
 - Requests are rate limited per signed-in user (per address when anonymous), and sign-in attempts separately; the `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` headers describe the current window, and an exceeded limit returns `429` with `Retry-After`.
 
 ## Stopping and resetting

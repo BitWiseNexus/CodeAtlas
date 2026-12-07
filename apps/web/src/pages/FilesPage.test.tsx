@@ -5,6 +5,8 @@ import { ApiClientError } from '../lib/api/client';
 import {
   fetchFile,
   fetchFileContent,
+  fetchFileDependencies,
+  fetchFileDependents,
   fetchFileTree,
   fetchSymbol,
   searchSymbols,
@@ -15,6 +17,8 @@ import {
   ENV_DETAIL,
   ENV_ENTRY,
   FILE_CONTENT,
+  FILE_DEPENDENCIES,
+  FILE_DEPENDENTS,
   FILE_DETAIL,
   GREET_DETAIL,
   GREET_MATCH,
@@ -22,6 +26,10 @@ import {
   GREETER_DETAIL,
   GREETER_MATCH,
   GREETER_SYMBOL,
+  HELPER_FILE,
+  HELPER_SYMBOL,
+  MAIN_FILE,
+  MAKE_SYMBOL,
   REPOSITORY,
   ROOT_TREE,
   SRC_TREE,
@@ -38,6 +46,8 @@ vi.mock('../lib/api/code', async (importOriginal) => ({
   fetchFileTree: vi.fn(),
   fetchFile: vi.fn(),
   fetchFileContent: vi.fn(),
+  fetchFileDependencies: vi.fn(),
+  fetchFileDependents: vi.fn(),
   searchSymbols: vi.fn(),
   fetchSymbol: vi.fn(),
 }));
@@ -48,6 +58,8 @@ const fetchFileMock = vi.mocked(fetchFile);
 const fetchContentMock = vi.mocked(fetchFileContent);
 const searchMock = vi.mocked(searchSymbols);
 const fetchSymbolMock = vi.mocked(fetchSymbol);
+const fetchDependenciesMock = vi.mocked(fetchFileDependencies);
+const fetchDependentsMock = vi.mocked(fetchFileDependents);
 
 const READY: Repository = {
   ...REPOSITORY,
@@ -70,6 +82,8 @@ beforeEach(() => {
     fetchContentMock,
     searchMock,
     fetchSymbolMock,
+    fetchDependenciesMock,
+    fetchDependentsMock,
   ]) {
     mock.mockReset();
   }
@@ -85,6 +99,8 @@ beforeEach(() => {
     Promise.resolve(symbolId === GREET_SYMBOL.id ? GREET_DETAIL : GREETER_DETAIL),
   );
   searchMock.mockResolvedValue([GREETER_MATCH, GREET_MATCH]);
+  fetchDependenciesMock.mockResolvedValue(FILE_DEPENDENCIES);
+  fetchDependentsMock.mockResolvedValue(FILE_DEPENDENTS);
 });
 
 function renderPage(search = '') {
@@ -233,6 +249,157 @@ describe('FilesPage', () => {
     expect(await screen.findByRole('region', { name: 'Symbol Greeter.greet' })).toBeInTheDocument();
   });
 
+  it('shows what the file imports and what imports it', async () => {
+    renderPage(`?file=${FILE_DETAIL.id}`);
+
+    const imported = within(await screen.findByRole('list', { name: 'Imported files' }));
+    expect(imported.getByRole('button')).toHaveTextContent('src/helper.tshelper, format as fmt');
+    // The package says what is taken from it when pointed at.
+    expect(
+      within(screen.getByRole('list', { name: 'Packages' })).getByText('react'),
+    ).toHaveAttribute('title', 'default as React');
+    expect(
+      within(screen.getByRole('list', { name: 'Not found in this repository' })).getByRole(
+        'listitem',
+      ),
+    ).toHaveTextContent('./missing · line 3');
+
+    const importers = within(
+      await screen.findByRole('list', { name: 'Files that import this file' }),
+    );
+    expect(importers.getByRole('button', { name: 'src/main.ts' })).toBeInTheDocument();
+    expect(screen.queryByText(/Only the first/)).not.toBeInTheDocument();
+
+    expect(fetchDependenciesMock.mock.calls[0]?.slice(0, 2)).toEqual([
+      REPOSITORY.id,
+      FILE_DETAIL.id,
+    ]);
+    expect(fetchDependentsMock.mock.calls[0]?.slice(0, 2)).toEqual([REPOSITORY.id, FILE_DETAIL.id]);
+  });
+
+  it('opens an imported file, and a file that imports this one', async () => {
+    const { location } = renderPage(`?file=${FILE_DETAIL.id}`);
+
+    fireEvent.click(
+      within(await screen.findByRole('list', { name: 'Imported files' })).getByRole('button'),
+    );
+    expect(location()).toBe(`${FILES_PATH}?file=${HELPER_FILE.id}`);
+
+    fireEvent.click(
+      within(await screen.findByRole('list', { name: 'Files that import this file' })).getByRole(
+        'button',
+      ),
+    );
+    expect(location()).toBe(`${FILES_PATH}?file=${MAIN_FILE.id}`);
+  });
+
+  it('says so when a file imports nothing and nothing imports it', async () => {
+    fetchDependenciesMock.mockResolvedValue({
+      ...FILE_DEPENDENCIES,
+      files: [],
+      packages: [],
+      unresolved: [],
+    });
+    fetchDependentsMock.mockResolvedValue({ ...FILE_DEPENDENTS, files: [] });
+    renderPage(`?file=${FILE_DETAIL.id}`);
+
+    expect(await screen.findByText('This file imports nothing.')).toBeInTheDocument();
+    expect(await screen.findByText('No file in this repository imports it.')).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Packages' })).not.toBeInTheDocument();
+  });
+
+  it('says when the list of importers was cut', async () => {
+    fetchDependentsMock.mockResolvedValue({ ...FILE_DEPENDENTS, truncated: true });
+    renderPage(`?file=${FILE_DETAIL.id}`);
+
+    expect(await screen.findByText('Only the first 500 are shown.')).toBeInTheDocument();
+  });
+
+  it('offers to try again when the imports cannot be loaded', async () => {
+    fetchDependenciesMock.mockRejectedValueOnce(
+      new ApiClientError('INTERNAL_ERROR', 'Something went wrong on our side.', { status: 500 }),
+    );
+    renderPage(`?file=${FILE_DETAIL.id}`);
+
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText('Could not load the imports')).toBeInTheDocument();
+    // The rest of the page is unaffected.
+    expect(await screen.findByRole('region', { name: 'File content' })).toBeInTheDocument();
+
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+    expect(await screen.findByRole('list', { name: 'Imported files' })).toBeInTheDocument();
+  });
+
+  it('lists what uses a symbol, how, and how surely, and opens a use', async () => {
+    const { location } = renderPage(`?file=${FILE_DETAIL.id}&symbol=${GREETER_SYMBOL.id}`);
+
+    const card = within(await screen.findByRole('region', { name: 'Symbol Greeter' }));
+    expect(card.getByRole('heading', { name: 'Used by (2)' })).toBeInTheDocument();
+    const uses = within(card.getByRole('list', { name: 'Used by' })).getAllByRole('listitem');
+    expect(uses.map((item) => item.textContent)).toEqual([
+      'makenewsrc/service.ts:11',
+      // Outside any symbol, and a guess.
+      'top of the filetypesrc/main.ts:3Matched by name only',
+    ]);
+    expect(uses[0]).toHaveAttribute('title', 'Defined in the same file');
+    expect(uses[1]).toHaveAttribute(
+      'title',
+      'Matched by name only: the one exported symbol with this name',
+    );
+    // Nothing the class itself uses was found.
+    expect(card.queryByRole('list', { name: 'Uses' })).not.toBeInTheDocument();
+
+    fireEvent.click(within(uses[0] as HTMLElement).getByRole('button'));
+    expect(location()).toBe(`${FILES_PATH}?file=${FILE_DETAIL.id}&symbol=${MAKE_SYMBOL.id}`);
+  });
+
+  it('lists what a symbol uses, and opens it where it is defined', async () => {
+    const { location } = renderPage(`?file=${FILE_DETAIL.id}&symbol=${GREET_SYMBOL.id}`);
+
+    const card = within(await screen.findByRole('region', { name: 'Symbol Greeter.greet' }));
+    expect(card.getByRole('heading', { name: 'Uses (2)' })).toBeInTheDocument();
+    const uses = within(card.getByRole('list', { name: 'Uses' })).getAllByRole('listitem');
+    expect(uses.map((item) => item.textContent)).toEqual([
+      'helpercallsrc/helper.ts:6',
+      'console.logcall',
+    ]);
+    expect(uses[0]).toHaveAttribute('title', 'Found by following the imports');
+    // A name that leads to nothing in the repository is not a link.
+    expect(uses[1]).toHaveAttribute('title', 'Not found in this repository');
+    expect(within(uses[1] as HTMLElement).queryByRole('button')).not.toBeInTheDocument();
+    expect(card.queryByRole('list', { name: 'Used by' })).not.toBeInTheDocument();
+
+    fireEvent.click(within(uses[0] as HTMLElement).getByRole('button'));
+    expect(location()).toBe(`${FILES_PATH}?file=${HELPER_FILE.id}&symbol=${HELPER_SYMBOL.id}`);
+  });
+
+  it('says when a symbol has more uses than are listed, and when it has none', async () => {
+    fetchSymbolMock.mockImplementation((_repositoryId, symbolId) =>
+      Promise.resolve(
+        symbolId === GREET_SYMBOL.id
+          ? { ...GREET_DETAIL, callees: [], calleeCount: 0 }
+          : { ...GREETER_DETAIL, callerCount: 240 },
+      ),
+    );
+    renderPage(`?file=${FILE_DETAIL.id}&symbol=${GREETER_SYMBOL.id}`);
+
+    const card = within(await screen.findByRole('region', { name: 'Symbol Greeter' }));
+    expect(card.getByRole('heading', { name: 'Used by (240)' })).toBeInTheDocument();
+    expect(card.getByText('Only the first 2 are shown.')).toBeInTheDocument();
+
+    fireEvent.click(
+      within(screen.getByRole('list', { name: 'Symbols in this file' })).getByRole('button', {
+        name: /greet\s*method/,
+      }),
+    );
+    expect(
+      within(await screen.findByRole('region', { name: 'Symbol Greeter.greet' })).getByText(
+        'No uses of it, or by it, were found.',
+      ),
+    ).toBeInTheDocument();
+  });
+
   it('explains a file that was left out and asks for none of its content', async () => {
     renderPage();
     fireEvent.click(await (await loadedTree()).findByRole('button', { name: /^.env/ }));
@@ -249,6 +416,13 @@ describe('FilesPage', () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Outline' })).not.toBeInTheDocument();
     expect(fetchContentMock).not.toHaveBeenCalled();
+    // Nothing was read from it, so it has no imports; it can still be imported.
+    expect(screen.queryByRole('heading', { name: 'Imports' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Imported by' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('list', { name: 'Files that import this file' }),
+    ).toBeInTheDocument();
+    expect(fetchDependenciesMock).not.toHaveBeenCalled();
   });
 
   it('finds a symbol by name and opens it where it is defined', async () => {

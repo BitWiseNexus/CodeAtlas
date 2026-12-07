@@ -21,6 +21,15 @@ import {
   type ArchiveLimits,
   type SnapshotFile,
 } from './archive.js';
+import type { ImportDraft } from '../graph/bindings.js';
+import type { ReferenceDraft } from '../graph/extract.js';
+import {
+  createReferenceResolver,
+  type ModelFile,
+  type ModelSymbol,
+  type ResolvedReference,
+} from '../graph/references.js';
+import { createImportResolver, isScriptConfig, type ImportTarget } from '../graph/resolve.js';
 import { CHUNKER_VERSION, parseFile, type ParsedFile } from '../parsing/index.js';
 import { detectLanguage, inspectContent } from './filter.js';
 import { failRun, RUN_ERROR_MESSAGES } from './runs.js';
@@ -36,6 +45,10 @@ const BATCH_SIZE = 500;
 const WRITE_BATCH_CHARACTERS = 4_000_000;
 /** Used when the caller sets no limit of its own (tests). */
 const DEFAULT_MAX_CHUNKS = 200_000;
+/** A project config larger than this is not read for import aliases. */
+const MAX_CONFIG_BYTES = 256 * 1024;
+/** Files whose stored references are checked per query in the graph stage. */
+const REFERENCE_CHECK_FILES = 200;
 
 /**
  * The attempt failed for a reason that may pass (GitHub unreachable, for example). The
@@ -75,8 +88,36 @@ interface SnapshotState extends FileState {
 
 /** What is known of a file from the previous index. */
 interface PreviousFile {
+  id: string;
   blobSha: string;
   parseStatus: ParseStatus;
+}
+
+/** What the parsing stage keeps of a file's symbols and chunks. */
+type StoredParse = Omit<ParsedFile, 'imports' | 'references'>;
+
+/** What the parsing stage keeps of a file for the graph stage: nothing with source text in it. */
+interface StoredFacts {
+  symbols: Pick<ParsedFile['symbols'][number], 'name' | 'kind' | 'isExported' | 'parent'>[];
+  imports: ImportDraft[];
+  references: ReferenceDraft[];
+}
+
+/** A parsed file's imports and uses of names, with where each leads. */
+interface StoredEdges {
+  dependencies: (ImportDraft & ImportTarget)[];
+  references: (ReferenceDraft & ResolvedReference)[];
+}
+
+/**
+ * What the graph stage worked out for the write that follows: the IDs the symbols of
+ * newly parsed files will have (so that edges can already point at them), and what has to
+ * change in the edges of files that were not parsed again.
+ */
+interface GraphPlan {
+  symbolIds: Map<string, string[]>;
+  dependencyUpdates: ({ id: string } & ImportTarget)[];
+  referenceUpdates: ({ id: string } & ResolvedReference)[];
 }
 
 /**
@@ -105,6 +146,48 @@ function parsedPath(localPath: string): string {
   return `${localPath}.parsed`;
 }
 
+/** Where a file's imports and uses of names are kept, as written, for the graph stage. */
+function factsPath(localPath: string): string {
+  return `${localPath}.facts`;
+}
+
+/** Where the graph stage leaves a file's resolved edges for the write. */
+function edgesPath(localPath: string): string {
+  return `${localPath}.edges`;
+}
+
+/** Reads back what this run wrote a moment ago, in a directory only this run uses. */
+async function readSpill<T>(file: string): Promise<T | null> {
+  try {
+    return JSON.parse(await readFile(file, 'utf8')) as T | null;
+  } catch {
+    return null;
+  }
+}
+
+function sameTarget(a: ImportTarget, b: ImportTarget): boolean {
+  return (
+    a.targetPath === b.targetPath &&
+    a.isExternal === b.isExternal &&
+    a.externalPackage === b.externalPackage
+  );
+}
+
+/** Collects items that share a key, so that each group can be written with one statement. */
+function groupBy<T>(items: readonly T[], keyOf: (item: T) => string): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    const group = groups.get(key);
+    if (group === undefined) {
+      groups.set(key, [item]);
+    } else {
+      group.push(item);
+    }
+  }
+  return [...groups.values()];
+}
+
 interface IndexTotals {
   changed: number;
   indexable: number;
@@ -116,6 +199,9 @@ interface IndexTotals {
   redactions: number;
   symbols: number;
   chunks: number;
+  /** Imports and uses of names stored for the repository after this run. */
+  dependencies: number;
+  references: number;
 }
 
 export interface IndexOrchestratorDependencies {
@@ -132,8 +218,9 @@ export interface IndexOrchestratorDependencies {
 export interface IndexOrchestrator {
   /**
    * Performs an index run: downloads the tracked branch's snapshot, decides which files
-   * to index, parses the ones that changed and records files, symbols and chunks. Safe to call again for the same run; a run that is no
-   * longer active is left alone.
+   * to index, parses the ones that changed, works out where imports and uses of names
+   * lead, and records files, symbols, chunks and edges. Safe to call again for the same
+   * run; a run that is no longer active is left alone.
    *
    * Ends the run itself, as completed or failed. The one exception is a failure that may
    * be temporary while more attempts remain (`finalAttempt` false): then it throws
@@ -267,20 +354,11 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
    * Nothing is written to the database here.
    */
   async function parseSnapshot(
-    repositoryId: string,
+    previous: ReadonlyMap<string, PreviousFile>,
     rechunkAll: boolean,
     states: readonly SnapshotState[],
     onProgress: (done: number) => void,
   ): Promise<void> {
-    const previous = new Map(
-      (
-        await db.file.findMany({
-          where: { repositoryId },
-          select: { path: true, blobSha: true, parseStatus: true },
-        })
-      ).map((row) => [row.path, row]),
-    );
-
     let done = 0;
     let chunks = 0;
     for (const state of states) {
@@ -290,7 +368,28 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
         if (chunks > maxChunks) {
           throw new RunFailure('REPO_TOO_LARGE');
         }
-        await writeFile(parsedPath(state.localPath), JSON.stringify(parsed));
+        if (parsed === null) {
+          await writeFile(parsedPath(state.localPath), 'null');
+        } else {
+          const { imports, references, ...stored } = parsed;
+          await writeFile(
+            parsedPath(state.localPath),
+            JSON.stringify(stored satisfies StoredParse),
+          );
+          if (parsed.parseStatus === 'parsed') {
+            const facts: StoredFacts = {
+              symbols: parsed.symbols.map(({ name, kind, isExported, parent }) => ({
+                name,
+                kind,
+                isExported,
+                parent,
+              })),
+              imports,
+              references,
+            };
+            await writeFile(factsPath(state.localPath), JSON.stringify(facts));
+          }
+        }
         await rm(state.localPath, { force: true });
       }
       done += 1;
@@ -298,8 +397,237 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
     }
   }
 
+  /** The text of the project config files, read before the parsing stage removes any of them. */
+  async function readConfigs(states: readonly SnapshotState[]): Promise<Map<string, string>> {
+    const configs = new Map<string, string>();
+    for (const state of states) {
+      if (
+        state.localPath !== null &&
+        state.sizeBytes <= MAX_CONFIG_BYTES &&
+        isScriptConfig(state.path)
+      ) {
+        configs.set(state.path, await readFile(state.localPath, 'utf8'));
+      }
+    }
+    return configs;
+  }
+
+  /**
+   * Works out where every import and every use of a name in the repository leads, for the
+   * snapshot as a whole. Where an import leads depends on which files exist, and what a
+   * name stands for on the symbols of other files, so a change to one file can move the
+   * edges of files that did not change: all of them are looked at again, and only the
+   * differences are kept for the write. Nothing is written to the database here.
+   */
+  async function buildGraph(
+    repositoryId: string,
+    previous: ReadonlyMap<string, PreviousFile>,
+    rechunkAll: boolean,
+    states: readonly SnapshotState[],
+    configs: ReadonlyMap<string, string>,
+    onProgress: (done: number) => void,
+  ): Promise<GraphPlan> {
+    const plan: GraphPlan = { symbolIds: new Map(), dependencyUpdates: [], referenceUpdates: [] };
+
+    const targets: (SnapshotState & { localPath: string })[] = [];
+    /** Files that keep what was stored for them, by the ID of their row. */
+    const kept = new Map<string, string>();
+    let sameFiles = states.length === previous.size;
+    for (const state of states) {
+      const before = previous.get(state.path);
+      if (
+        before === undefined ||
+        (before.parseStatus === 'skipped') !== (state.parseStatus === 'skipped')
+      ) {
+        sameFiles = false;
+      }
+      if (state.localPath !== null && needsParsing(state, before, rechunkAll)) {
+        targets.push({ ...state, localPath: state.localPath });
+      } else if (before?.parseStatus === 'parsed' && state.parseStatus !== 'skipped') {
+        kept.set(before.id, state.path);
+      }
+    }
+    // The same files with the same content lead to the same edges.
+    if (targets.length === 0 && sameFiles) {
+      return plan;
+    }
+
+    const resolveImport = createImportResolver({
+      paths: new Set(states.map((state) => state.path)),
+      configs,
+    });
+    const files: ModelFile[] = [];
+    const pathById = new Map([...previous].map(([path, row]) => [row.id, path]));
+
+    // Files that were not parsed again: their symbols and imports are in the database.
+    const keptSymbols = new Map<string, ModelSymbol[]>();
+    const keptImports = new Map<string, ModelFile['imports']>();
+    if (kept.size > 0) {
+      const symbolRows = await db.codeSymbol.findMany({
+        where: { repositoryId },
+        select: {
+          id: true,
+          fileId: true,
+          name: true,
+          kind: true,
+          isExported: true,
+          parentSymbolId: true,
+        },
+      });
+      for (const row of symbolRows) {
+        if (kept.has(row.fileId)) {
+          const list = keptSymbols.get(row.fileId) ?? [];
+          list.push({
+            id: row.id,
+            name: row.name,
+            kind: row.kind,
+            isExported: row.isExported,
+            parentId: row.parentSymbolId,
+          });
+          keptSymbols.set(row.fileId, list);
+        }
+      }
+      const dependencyRows = await db.fileDependency.findMany({
+        where: { repositoryId },
+        select: {
+          id: true,
+          sourceFileId: true,
+          targetFileId: true,
+          specifier: true,
+          kind: true,
+          importedNames: true,
+          isExternal: true,
+          externalPackage: true,
+        },
+      });
+      for (const row of dependencyRows) {
+        const path = kept.get(row.sourceFileId);
+        if (path === undefined) {
+          continue;
+        }
+        const target = resolveImport(path, row);
+        const stored: ImportTarget = {
+          targetPath: row.targetFileId === null ? null : (pathById.get(row.targetFileId) ?? null),
+          isExternal: row.isExternal,
+          externalPackage: row.externalPackage,
+        };
+        if (!sameTarget(target, stored)) {
+          plan.dependencyUpdates.push({ id: row.id, ...target });
+        }
+        const list = keptImports.get(row.sourceFileId) ?? [];
+        list.push({
+          specifier: row.specifier,
+          kind: row.kind,
+          importedNames: row.importedNames,
+          targetPath: target.targetPath,
+        });
+        keptImports.set(row.sourceFileId, list);
+      }
+    }
+    for (const [fileId, path] of kept) {
+      files.push({
+        path,
+        symbols: keptSymbols.get(fileId) ?? [],
+        imports: keptImports.get(fileId) ?? [],
+      });
+    }
+
+    // Files parsed in this run: their symbols get their IDs now, so that edges can point
+    // at them before they are stored.
+    const resolvedImports = new Map<string, StoredEdges['dependencies']>();
+    for (const state of targets) {
+      const facts = await readSpill<StoredFacts>(factsPath(state.localPath));
+      if (facts === null) {
+        continue;
+      }
+      const ids = facts.symbols.map(() => uuidv7());
+      plan.symbolIds.set(state.path, ids);
+      const dependencies = facts.imports.map((draft) => ({
+        ...draft,
+        ...resolveImport(state.path, draft),
+      }));
+      resolvedImports.set(state.path, dependencies);
+      files.push({
+        path: state.path,
+        symbols: facts.symbols.map((symbol, position) => ({
+          id: ids[position] ?? '',
+          name: symbol.name,
+          kind: symbol.kind,
+          isExported: symbol.isExported,
+          parentId: symbol.parent === null ? null : (ids[symbol.parent] ?? null),
+        })),
+        imports: dependencies,
+      });
+    }
+
+    const resolver = createReferenceResolver(files);
+    let done = 0;
+    for (const state of targets) {
+      const dependencies = resolvedImports.get(state.path);
+      const ids = plan.symbolIds.get(state.path);
+      const facts =
+        dependencies === undefined
+          ? null
+          : await readSpill<StoredFacts>(factsPath(state.localPath));
+      if (facts !== null && dependencies !== undefined && ids !== undefined) {
+        const edges: StoredEdges = {
+          dependencies,
+          references: facts.references.map((reference) => ({
+            ...reference,
+            ...resolver.resolve(state.path, {
+              sourceSymbolId: reference.symbol === null ? null : (ids[reference.symbol] ?? null),
+              name: reference.name,
+              kind: reference.kind,
+            }),
+          })),
+        };
+        await writeFile(edgesPath(state.localPath), JSON.stringify(edges));
+      }
+      done += 1;
+      onProgress(done);
+    }
+
+    // The uses of names stored for the other files, a few files at a time.
+    const keptIds = [...kept.keys()];
+    for (let start = 0; start < keptIds.length; start += REFERENCE_CHECK_FILES) {
+      const batch = keptIds.slice(start, start + REFERENCE_CHECK_FILES);
+      const rows = await db.symbolReference.findMany({
+        where: { sourceFileId: { in: batch } },
+        select: {
+          id: true,
+          sourceFileId: true,
+          sourceSymbolId: true,
+          targetSymbolId: true,
+          targetName: true,
+          kind: true,
+          resolution: true,
+        },
+      });
+      for (const row of rows) {
+        const path = kept.get(row.sourceFileId);
+        if (path === undefined) {
+          continue;
+        }
+        const resolved = resolver.resolve(path, {
+          sourceSymbolId: row.sourceSymbolId,
+          name: row.targetName,
+          kind: row.kind,
+        });
+        if (
+          resolved.targetSymbolId !== row.targetSymbolId ||
+          resolved.resolution !== row.resolution
+        ) {
+          plan.referenceUpdates.push({ id: row.id, ...resolved });
+        }
+      }
+      done += batch.length;
+      onProgress(done);
+    }
+    return plan;
+  }
+
   /** The parsed form of a file: from the parsing stage, or made now if that stage skipped it. */
-  async function loadParsed(state: SnapshotState): Promise<ParsedFile | null> {
+  async function loadParsed(state: SnapshotState): Promise<StoredParse | null> {
     if (state.localPath === null) {
       return null;
     }
@@ -311,14 +639,14 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
       return parseQuietly(state);
     }
     // Written by this run a moment ago, in a directory only this run uses.
-    return JSON.parse(stored) as ParsedFile | null;
+    return JSON.parse(stored) as StoredParse | null;
   }
 
   /**
    * Makes the index match the snapshot and ends the run, in one transaction, so a reader
    * never sees half of an index: `files` rows are added, updated and removed (unchanged
-   * files keep their IDs), and the symbols and chunks of every file that needed parsing
-   * are replaced.
+   * files keep their IDs), the symbols, chunks and edges of every file that needed parsing
+   * are replaced, and the edges of the other files are brought up to date.
    */
   async function persist(
     runId: string,
@@ -326,6 +654,7 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
     headCommitSha: string,
     rechunkAll: boolean,
     states: readonly SnapshotState[],
+    plan: GraphPlan,
   ): Promise<IndexTotals> {
     return db.$transaction(
       async (tx) => {
@@ -344,6 +673,8 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
             })
           ).map((row) => [row.path, row]),
         );
+        /** The row of every file of the snapshot, once it exists. */
+        const idByPath = new Map([...existing].map(([path, row]) => [path, row.id]));
 
         /** What is stored of a file: everything but where its content lies during the run. */
         const record = (state: SnapshotState): FileState => ({
@@ -398,6 +729,8 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
           await tx.file.deleteMany({ where: { id: { in: batch } } });
         }
         for (const batch of batches(staleIds)) {
+          await tx.symbolReference.deleteMany({ where: { sourceFileId: { in: batch } } });
+          await tx.fileDependency.deleteMany({ where: { sourceFileId: { in: batch } } });
           await tx.codeChunk.deleteMany({ where: { fileId: { in: batch } } });
           await tx.codeSymbol.deleteMany({ where: { fileId: { in: batch } } });
         }
@@ -411,6 +744,9 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
             select: { id: true, path: true },
           });
           const ids = new Map(rows.map((row) => [row.path, row.id]));
+          for (const row of rows) {
+            idByPath.set(row.path, row.id);
+          }
           for (const state of batch) {
             const id = ids.get(state.path);
             if (id !== undefined && state.parseStatus !== 'skipped') {
@@ -456,18 +792,31 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
         let parserFailures = 0;
         let parseErrors = 0;
         let redactions = 0;
+        /** Files whose symbols were stored under the IDs the graph stage gave them. */
+        const linked: { fileId: string; state: SnapshotState; symbolIds: string[] }[] = [];
+        /** IDs the graph stage handed out for symbols that were not stored after all. */
+        const dropped = new Set<string>();
         for (const { id: fileId, state } of targets) {
           const parsed = await loadParsed(state);
           const status: ParseStatus = parsed === null ? 'error' : parsed.parseStatus;
           outcomes.set(status, [...(outcomes.get(status) ?? []), fileId]);
+          const planned = plan.symbolIds.get(state.path);
           if (parsed === null) {
             parseErrors += 1;
+            planned?.forEach((id) => dropped.add(id));
             continue;
           }
           parserFailures += parsed.parserFailed ? 1 : 0;
           redactions += parsed.redactions;
 
-          const symbolIds = parsed.symbols.map(() => uuidv7());
+          let symbolIds: string[];
+          if (planned?.length === parsed.symbols.length) {
+            symbolIds = planned;
+            linked.push({ fileId, state, symbolIds });
+          } else {
+            symbolIds = parsed.symbols.map(() => uuidv7());
+            planned?.forEach((id) => dropped.add(id));
+          }
           parsed.symbols.forEach((symbol, position) => {
             symbolRows.push({
               id: symbolIds[position],
@@ -508,12 +857,112 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
         }
         await flush();
 
+        // Edges, now that every file and every symbol they can point at is stored.
+        const known = (resolved: ResolvedReference): ResolvedReference =>
+          resolved.targetSymbolId !== null && dropped.has(resolved.targetSymbolId)
+            ? { targetSymbolId: null, resolution: 'unresolved' }
+            : { targetSymbolId: resolved.targetSymbolId, resolution: resolved.resolution };
+        const targetFileId = (target: ImportTarget): string | null =>
+          target.targetPath === null ? null : (idByPath.get(target.targetPath) ?? null);
+
+        let dependencyRows: Prisma.FileDependencyCreateManyInput[] = [];
+        let referenceRows: Prisma.SymbolReferenceCreateManyInput[] = [];
+        const flushEdges = async () => {
+          if (dependencyRows.length > 0) {
+            await tx.fileDependency.createMany({ data: dependencyRows });
+          }
+          if (referenceRows.length > 0) {
+            await tx.symbolReference.createMany({ data: referenceRows });
+          }
+          dependencyRows = [];
+          referenceRows = [];
+        };
+        for (const { fileId, state, symbolIds } of linked) {
+          const edges =
+            state.localPath === null
+              ? null
+              : await readSpill<StoredEdges>(edgesPath(state.localPath));
+          if (edges === null) {
+            continue;
+          }
+          for (const dependency of edges.dependencies) {
+            dependencyRows.push({
+              repositoryId,
+              sourceFileId: fileId,
+              targetFileId: targetFileId(dependency),
+              specifier: dependency.specifier,
+              kind: dependency.kind,
+              isExternal: dependency.isExternal,
+              externalPackage: dependency.externalPackage,
+              importedNames: dependency.importedNames,
+              line: dependency.line,
+            });
+          }
+          for (const reference of edges.references) {
+            referenceRows.push({
+              repositoryId,
+              sourceFileId: fileId,
+              sourceSymbolId:
+                reference.symbol === null ? null : (symbolIds[reference.symbol] ?? null),
+              targetName: reference.name,
+              kind: reference.kind,
+              line: reference.line,
+              ...known(reference),
+            });
+          }
+          if (dependencyRows.length + referenceRows.length >= BATCH_SIZE) {
+            await flushEdges();
+          }
+        }
+        await flushEdges();
+
+        // Edges of files that were not parsed again and now lead somewhere else.
+        const dependencyGroups = groupBy(
+          plan.dependencyUpdates,
+          (update) =>
+            `${update.targetPath ?? ''}\n${String(update.isExternal)}\n${update.externalPackage ?? ''}`,
+        );
+        for (const group of dependencyGroups) {
+          const target = group[0];
+          if (target === undefined) {
+            continue;
+          }
+          for (const batch of batches(group)) {
+            await tx.fileDependency.updateMany({
+              where: { id: { in: batch.map((update) => update.id) } },
+              data: {
+                targetFileId: targetFileId(target),
+                isExternal: target.isExternal,
+                externalPackage: target.externalPackage,
+              },
+            });
+          }
+        }
+        const referenceGroups = groupBy(
+          plan.referenceUpdates.map((update) => ({ id: update.id, ...known(update) })),
+          (update) => `${update.targetSymbolId ?? ''}\n${update.resolution}`,
+        );
+        for (const group of referenceGroups) {
+          const target = group[0];
+          if (target === undefined) {
+            continue;
+          }
+          for (const batch of batches(group)) {
+            await tx.symbolReference.updateMany({
+              where: { id: { in: batch.map((update) => update.id) } },
+              data: { targetSymbolId: target.targetSymbolId, resolution: target.resolution },
+            });
+          }
+        }
+
         const symbols = await tx.codeSymbol.count({ where: { repositoryId } });
         const chunks = await tx.codeChunk.count({ where: { repositoryId } });
         if (chunks > maxChunks) {
           // Nothing of this run is kept; the previous index stays as it was.
           throw new RunFailure('REPO_TOO_LARGE');
         }
+        const dependencies = await tx.fileDependency.count({ where: { repositoryId } });
+        const references = await tx.symbolReference.count({ where: { repositoryId } });
 
         const changed = created.length + updated.length + removedIds.length;
         const indexable = states.filter((state) => state.parseStatus !== 'skipped').length;
@@ -559,6 +1008,8 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
             filesChanged: changed,
             symbols,
             chunks,
+            dependencies,
+            references,
           },
         });
         return {
@@ -570,6 +1021,8 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
           redactions,
           symbols,
           chunks,
+          dependencies,
+          references,
         };
       },
       { maxWait: 10_000, timeout: 15 * 60 * 1000 },
@@ -653,14 +1106,36 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
 
         // A change to the chunking rules means every file is cut anew, changed or not.
         const rechunkAll = repository.chunkerVersion !== CHUNKER_VERSION;
+        const previous = new Map<string, PreviousFile>(
+          (
+            await db.file.findMany({
+              where: { repositoryId: repository.id },
+              select: { id: true, path: true, blobSha: true, parseStatus: true },
+            })
+          ).map((row) => [row.path, row]),
+        );
+        const configs = await readConfigs(states);
         await updateRun(runId, { stage: 'parsing', filesProcessed: 0 });
-        await parseSnapshot(repository.id, rechunkAll, states, (done) => {
+        await parseSnapshot(previous, rechunkAll, states, (done) => {
           progress.report(done);
         });
         await progress.settle();
 
+        await updateRun(runId, { stage: 'graph', filesProcessed: 0 });
+        const plan = await buildGraph(
+          repository.id,
+          previous,
+          rechunkAll,
+          states,
+          configs,
+          (done) => {
+            progress.report(done);
+          },
+        );
+        await progress.settle();
+
         await updateRun(runId, { stage: 'finalizing', filesProcessed: states.length });
-        const totals = await persist(runId, repository.id, headCommitSha, rechunkAll, states);
+        const totals = await persist(runId, repository.id, headCommitSha, rechunkAll, states, plan);
 
         // Numbers only: what the files are called and what they contain stays out of the log.
         log.info({ files: states.length, headCommitSha, ...totals }, 'index run completed');

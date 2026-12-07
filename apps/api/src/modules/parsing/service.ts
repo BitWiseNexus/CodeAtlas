@@ -6,10 +6,11 @@ import type {
   FileTree,
   SymbolDetail,
   SymbolMatch,
+  SymbolReference,
   SymbolSearchQuery,
   SymbolSummary,
 } from '@codeatlas/shared';
-import { hasIndexedContent } from '@codeatlas/shared';
+import { hasIndexedContent, SYMBOL_REFERENCE_LIMIT } from '@codeatlas/shared';
 import type { CodeSymbol, Prisma } from '../../generated/prisma/client.js';
 import type { Db } from '../../lib/db.js';
 import { unsupported } from '../../lib/errors.js';
@@ -32,7 +33,10 @@ export interface CodeService {
   getFileContent(repositoryId: string, fileId: string): Promise<FileContent | null>;
   /** Symbols whose name matches, best matches first. */
   searchSymbols(repositoryId: string, query: SymbolSearchQuery): Promise<SymbolMatch[]>;
-  /** A symbol with its file, parent and members, or `null` if there is no such symbol. */
+  /**
+   * A symbol with its file, parent and members, what uses it and what it uses; `null` if
+   * there is no such symbol.
+   */
   getSymbol(repositoryId: string, symbolId: string): Promise<SymbolDetail | null>;
 }
 
@@ -278,12 +282,52 @@ export function createCodeService(deps: { db: Db }): CodeService {
       if (symbol === null) {
         return null;
       }
+
+      const usedBy = { repositoryId, targetSymbolId: symbol.id };
+      const uses = { repositoryId, sourceSymbolId: symbol.id };
+      const [callerRows, callerCount, calleeRows, calleeCount] = await Promise.all([
+        db.symbolReference.findMany({
+          where: usedBy,
+          orderBy: [{ sourceFile: { path: 'asc' } }, { line: 'asc' }, { id: 'asc' }],
+          take: SYMBOL_REFERENCE_LIMIT,
+          include: { sourceSymbol: true, sourceFile: { select: SYMBOL_FILE_FIELDS } },
+        }),
+        db.symbolReference.count({ where: usedBy }),
+        db.symbolReference.findMany({
+          where: uses,
+          orderBy: [{ line: 'asc' }, { id: 'asc' }],
+          take: SYMBOL_REFERENCE_LIMIT,
+          include: { targetSymbol: { include: { file: { select: SYMBOL_FILE_FIELDS } } } },
+        }),
+        db.symbolReference.count({ where: uses }),
+      ]);
+      const callers: SymbolReference[] = callerRows.map((row) => ({
+        kind: row.kind,
+        resolution: row.resolution,
+        name: row.targetName,
+        line: row.line,
+        symbol: row.sourceSymbol === null ? null : toSymbolSummary(row.sourceSymbol),
+        file: row.sourceFile,
+      }));
+      const callees: SymbolReference[] = calleeRows.map((row) => ({
+        kind: row.kind,
+        resolution: row.resolution,
+        name: row.targetName,
+        line: row.line,
+        symbol: row.targetSymbol === null ? null : toSymbolSummary(row.targetSymbol),
+        file: row.targetSymbol?.file ?? null,
+      }));
+
       return {
         ...toSymbolSummary(symbol),
         docstring: symbol.docstring,
         file: symbol.file,
         parent: symbol.parent === null ? null : toSymbolSummary(symbol.parent),
         children: symbol.children.map(toSymbolSummary),
+        callers,
+        callerCount,
+        callees,
+        calleeCount,
       };
     },
   };

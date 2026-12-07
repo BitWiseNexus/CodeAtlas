@@ -1,0 +1,123 @@
+service/app/__init__.py
+    1  import '.models' {User} -> service/app/models.py
+
+service/app/models.py
+    6  User: extends Base -> service/app/models.py#Base (same_file)
+    8  User.save: call self.validate -> - (unresolved)
+    9  User.save: call self.touch -> service/app/models.py#User.touch (same_file)
+
+service/app/util/__init__.py
+
+service/app/util/text.py
+
+service/app/views.py
+    1  import 'os' -> package os
+    3  import 'app.util.text' -> service/app/util/text.py
+    4  import '.' {models} -> service/app/models.py
+    5  import '.models' {User as U} -> service/app/models.py
+    6  import 'app' {User} -> service/app/__init__.py
+    7  import 'app.util.text' {slugify} -> service/app/util/text.py
+    8  import 'app.util' {text as text_module} -> service/app/util/text.py
+   12  index: call models.User -> service/app/models.py#User (import_resolved)
+   13  index: call U -> service/app/models.py#User (import_resolved)
+   14  index: call User -> service/app/models.py#User (import_resolved)
+   16  index: call app.util.text.slugify -> service/app/util/text.py#slugify (import_resolved)
+   16  index: call os.getcwd -> - (unresolved)
+   16  index: call slugify -> service/app/util/text.py#slugify (import_resolved)
+   16  index: call text_module.slugify -> service/app/util/text.py#slugify (import_resolved)
+   21  detail: call shout -> service/app/util/text.py#shout (name_match)
+
+service/scripts/run.py
+    1  import 'pkg.core' {run} -> service/src/pkg/core.py
+    2  import 'pkg' {core} -> service/src/pkg/core.py
+    4  (top level): call run -> service/src/pkg/core.py#run (import_resolved)
+    5  (top level): call core.run -> service/src/pkg/core.py#run (import_resolved)
+
+service/src/pkg/core.py
+
+service/tests/test_views.py
+    1  import 'requests' -> package requests
+    2  import 'app.views' {index} -> service/app/views.py
+    3  import 'app.missing' {nothing} -> nowhere
+    4  import 'pkg.core' {run} -> service/src/pkg/core.py
+    8  test_index: call index -> service/app/views.py#index (import_resolved)
+    9  test_index: call nothing -> - (unresolved)
+   10  test_index: call requests.get -> - (unresolved)
+   11  test_index: call run -> service/src/pkg/core.py#run (import_resolved)
+
+web/legacy/init.js
+    1  require '../src/lib/math' {add} -> web/src/lib/math.ts
+    2  require '../src/lib' {* as lib} -> web/src/lib/index.ts
+    3  require 'path' {* as path} -> package path
+    6  legacyInit: call add -> web/src/lib/math.ts#add (import_resolved)
+    7  legacyInit: call lib.add -> web/src/lib/math.ts#add (import_resolved)
+    8  legacyInit: call path.join -> - (unresolved)
+
+web/src/Panel.tsx
+
+web/src/View.tsx
+    1  import './Panel' {Panel} -> web/src/Panel.tsx
+    2  import './Panel' {* as ui} -> web/src/Panel.tsx
+    7  View: call Panel -> web/src/Panel.tsx#Panel (import_resolved)
+    8  View: call ui.Panel -> web/src/Panel.tsx#Panel (import_resolved)
+    9  View: call Unknown -> - (unresolved)
+
+web/src/app.ts
+    1  import './lib' {add as plus, Calculator, shapes} -> web/src/lib/index.ts
+    2  import './lib/types' {Shape, Id} -> web/src/lib/types.ts
+    3  import './lib/math' {* as math} -> web/src/lib/math.ts
+    9  App: extends Base -> web/src/app.ts#Base (same_file)
+    9  App: implements Shape -> web/src/lib/types.ts#Shape (import_resolved)
+   10  App: type_ref Id -> web/src/lib/types.ts#Id (import_resolved)
+   13  App.start: call Calculator.create -> web/src/lib/calculator.ts#Calculator.create (import_resolved)
+   15  App.start: call plus -> web/src/lib/math.ts#add (import_resolved)
+   16  App.start: call math.add -> web/src/lib/math.ts#add (import_resolved)
+   17  App.start: call this.render -> - (unresolved)
+   18  App.start: call this.draw -> web/src/app.ts#App.draw (same_file)
+   19  App.start: instantiate Calculator -> web/src/lib/calculator.ts#Calculator (import_resolved)
+   20  App.start: call describeShape -> web/src/app.ts#describeShape (same_file)
+   23  App.draw: type_ref shapes.Shape -> web/src/lib/types.ts#Shape (import_resolved)
+   28  describeShape: type_ref Shape -> web/src/lib/types.ts#Shape (import_resolved)
+   29  describeShape: call String -> - (unresolved)
+
+web/src/lazy.ts
+
+web/src/lib/calculator.ts
+    1  import './math' {default as multiply, add} -> web/src/lib/math.ts
+    4  Calculator.create: type_ref Calculator -> web/src/lib/calculator.ts#Calculator (same_file)
+    5  Calculator.create: instantiate Calculator -> web/src/lib/calculator.ts#Calculator (same_file)
+    9  Calculator.sum: call add -> web/src/lib/math.ts#add (import_resolved)
+   13  Calculator.product: call multiply -> web/src/lib/math.ts#multiply (import_resolved)
+
+web/src/lib/index.ts
+    1  reexport './math' {add} -> web/src/lib/math.ts
+    2  reexport './calculator' {*} -> web/src/lib/calculator.ts
+    3  reexport './types' {* as shapes} -> web/src/lib/types.ts
+
+web/src/lib/math.ts
+
+web/src/lib/types.ts
+    2  Shape: type_ref Id -> web/src/lib/types.ts#Id (same_file)
+
+web/src/main.ts
+    1  import 'react' {default as React} -> package react
+    2  import 'node:fs/promises' {readFile} -> package node:fs
+    3  import 'lodash/merge' {default as merge} -> package lodash
+    4  import '@scope/validation/zod' {z} -> package @scope/validation
+    5  import './app.js' {App} -> web/src/app.ts
+    6  import '@/lib/math' {add} -> web/src/lib/math.ts
+    7  import '@math' {default as multiply} -> web/src/lib/math.ts
+    8  import '@/lib/gone' {gone} -> nowhere
+    9  import './missing' {nothing} -> nowhere
+   10  import './styles.css' -> web/src/styles.css
+   16  dynamic_import './lazy' -> web/src/lazy.ts
+   13  main: instantiate App -> web/src/app.ts#App (import_resolved)
+   15  main: call add -> web/src/lib/math.ts#add (import_resolved)
+   15  main: call multiply -> web/src/lib/math.ts#multiply (import_resolved)
+   17  main: call legacyInit -> web/legacy/init.js#legacyInit (name_match)
+   18  main: call readFile -> - (unresolved)
+   19  main: call merge -> - (unresolved)
+   20  main: call React.createElement -> - (unresolved)
+   21  main: call z.object -> - (unresolved)
+   22  main: call gone -> - (unresolved)
+   23  main: call nothing -> - (unresolved)

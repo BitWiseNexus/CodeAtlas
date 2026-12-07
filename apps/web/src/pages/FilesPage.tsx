@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { ErrorMessage } from '../components/ErrorMessage';
 import { CodeView } from '../features/files/CodeView';
+import { FileLinks } from '../features/files/FileLinks';
 import { FileTree } from '../features/files/FileTree';
 import { ancestorDirectories, lineCountText, parseStatusText } from '../features/files/labels';
 import { useFile, useFileContent } from '../features/files/queries';
@@ -254,19 +255,25 @@ export function FilesPage() {
           ) : null}
         </div>
 
-        {file.data !== undefined && hasIndexedContent(file.data.parseStatus) ? (
-          <aside aria-labelledby="outline-heading" className="lg:col-start-2 xl:col-start-3">
-            <h2 id="outline-heading" className="mb-2 text-sm font-medium text-slate-300">
-              Outline
-            </h2>
-            <SymbolOutline
-              repositoryId={repositoryId}
-              symbols={file.data.symbols}
-              selectedSymbolId={symbolId}
-              onSelect={(symbol) => {
-                select(file.data.id, symbol.id);
-              }}
-            />
+        {file.data !== undefined ? (
+          <aside aria-label="About this file" className="space-y-5 lg:col-start-2 xl:col-start-3">
+            {hasIndexedContent(file.data.parseStatus) ? (
+              <section aria-labelledby="outline-heading">
+                <h2 id="outline-heading" className="mb-2 text-sm font-medium text-slate-300">
+                  Outline
+                </h2>
+                <SymbolOutline
+                  repositoryId={repositoryId}
+                  symbols={file.data.symbols}
+                  selectedSymbolId={symbolId}
+                  onSelect={(symbol) => {
+                    select(file.data.id, symbol.id);
+                  }}
+                  onOpen={select}
+                />
+              </section>
+            ) : null}
+            <FileLinks repositoryId={repositoryId} file={file.data} onOpen={select} />
           </aside>
         ) : null}
       </div>

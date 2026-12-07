@@ -1,0 +1,13 @@
+class Base:
+    def validate(self):
+        return True
+
+
+class User(Base):
+    def save(self):
+        self.validate()
+        self.touch()
+        return self
+
+    def touch(self):
+        pass

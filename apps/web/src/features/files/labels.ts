@@ -1,4 +1,10 @@
-import type { ChunkType, ParseStatus, SymbolKind } from '@codeatlas/shared';
+import type {
+  ChunkType,
+  ParseStatus,
+  ReferenceKind,
+  ReferenceResolution,
+  SymbolKind,
+} from '@codeatlas/shared';
 import { skipReasonLabel } from '../indexing/labels';
 
 const SYMBOL_KIND_LABELS: Record<SymbolKind, string> = {
@@ -22,6 +28,31 @@ const CHUNK_TYPE_LABELS: Record<ChunkType, string> = {
   doc: 'Documentation',
   text: 'Text',
 };
+
+const REFERENCE_KIND_LABELS: Record<ReferenceKind, string> = {
+  call: 'call',
+  instantiate: 'new',
+  extends: 'extends',
+  implements: 'implements',
+  type_ref: 'type',
+};
+
+const RESOLUTION_LABELS: Record<ReferenceResolution, string> = {
+  import_resolved: 'Found by following the imports',
+  same_file: 'Defined in the same file',
+  name_match: 'Matched by name only: the one exported symbol with this name',
+  unresolved: 'Not found in this repository',
+};
+
+/** How a name is used, in a word. */
+export function referenceKindLabel(kind: ReferenceKind): string {
+  return REFERENCE_KIND_LABELS[kind];
+}
+
+/** How certain it is what a name stands for, as a sentence. */
+export function resolutionLabel(resolution: ReferenceResolution): string {
+  return RESOLUTION_LABELS[resolution];
+}
 
 export function symbolKindLabel(kind: SymbolKind): string {
   return SYMBOL_KIND_LABELS[kind];

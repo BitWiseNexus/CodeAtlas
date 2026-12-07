@@ -1,0 +1,15 @@
+import multiply, { add } from './math';
+
+export class Calculator {
+  static create(): Calculator {
+    return new Calculator();
+  }
+
+  sum(): number {
+    return add(1, 2);
+  }
+
+  product(): number {
+    return multiply(2, 3);
+  }
+}

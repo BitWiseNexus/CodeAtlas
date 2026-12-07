@@ -1,7 +1,10 @@
 import type {
   FileContent,
+  FileDependencies,
+  FileDependents,
   FileDetail,
   FileEntry,
+  FileRef,
   FileTree,
   IndexRun,
   IndexRunDetail,
@@ -98,6 +101,8 @@ export const COMPLETED_DETAIL: IndexRunDetail = detailOf(COMPLETED_RUN, {
 const FILE_ID = '0193a5c2-7b1e-7c3a-9f00-0000000000f1';
 const ENV_ID = '0193a5c2-7b1e-7c3a-9f00-0000000000f2';
 const README_ID = '0193a5c2-7b1e-7c3a-9f00-0000000000f3';
+const HELPER_FILE_ID = '0193a5c2-7b1e-7c3a-9f00-0000000000f4';
+const MAIN_FILE_ID = '0193a5c2-7b1e-7c3a-9f00-0000000000f5';
 const GREETER_ID = '0193a5c2-7b1e-7c3a-9f00-0000000000a1';
 const GREET_ID = '0193a5c2-7b1e-7c3a-9f00-0000000000a2';
 const MAKE_ID = '0193a5c2-7b1e-7c3a-9f00-0000000000a3';
@@ -255,7 +260,25 @@ export const FILE_CONTENT: FileContent = {
   content: SERVICE_SOURCE,
 };
 
-const SERVICE_FILE = { id: FILE_ID, path: 'src/service.ts', language: 'TypeScript' };
+const SERVICE_FILE: FileRef = { id: FILE_ID, path: 'src/service.ts', language: 'TypeScript' };
+export const HELPER_FILE: FileRef = {
+  id: HELPER_FILE_ID,
+  path: 'src/helper.ts',
+  language: 'TypeScript',
+};
+export const MAIN_FILE: FileRef = { id: MAIN_FILE_ID, path: 'src/main.ts', language: 'TypeScript' };
+
+export const HELPER_SYMBOL: SymbolSummary = {
+  id: '0193a5c2-7b1e-7c3a-9f00-0000000000a4',
+  name: 'helper',
+  qualifiedName: 'helper',
+  kind: 'function',
+  signature: 'function helper(text: string): string',
+  startLine: 1,
+  endLine: 3,
+  isExported: true,
+  parentSymbolId: null,
+};
 
 export const GREETER_MATCH: SymbolMatch = { ...GREETER_SYMBOL, file: SERVICE_FILE };
 export const GREET_MATCH: SymbolMatch = { ...GREET_SYMBOL, file: SERVICE_FILE };
@@ -265,6 +288,28 @@ export const GREETER_DETAIL: SymbolDetail = {
   docstring: 'Greets people.',
   parent: null,
   children: [GREET_SYMBOL],
+  callers: [
+    {
+      kind: 'instantiate',
+      resolution: 'same_file',
+      name: 'Greeter',
+      line: 11,
+      symbol: MAKE_SYMBOL,
+      file: SERVICE_FILE,
+    },
+    // Used outside any symbol, and found by its name alone.
+    {
+      kind: 'type_ref',
+      resolution: 'name_match',
+      name: 'Greeter',
+      line: 3,
+      symbol: null,
+      file: MAIN_FILE,
+    },
+  ],
+  callerCount: 2,
+  callees: [],
+  calleeCount: 0,
 };
 
 export const GREET_DETAIL: SymbolDetail = {
@@ -272,4 +317,55 @@ export const GREET_DETAIL: SymbolDetail = {
   docstring: null,
   parent: GREETER_SYMBOL,
   children: [],
+  callers: [],
+  callerCount: 0,
+  callees: [
+    {
+      kind: 'call',
+      resolution: 'import_resolved',
+      name: 'helper',
+      line: 6,
+      symbol: HELPER_SYMBOL,
+      file: HELPER_FILE,
+    },
+    {
+      kind: 'call',
+      resolution: 'unresolved',
+      name: 'console.log',
+      line: 6,
+      symbol: null,
+      file: null,
+    },
+  ],
+  calleeCount: 2,
+};
+
+export const FILE_DEPENDENCIES: FileDependencies = {
+  fileId: FILE_ID,
+  files: [
+    {
+      file: HELPER_FILE,
+      specifiers: ['./helper'],
+      kinds: ['import'],
+      importedNames: ['helper', 'format as fmt'],
+      line: 1,
+    },
+  ],
+  packages: [
+    {
+      name: 'react',
+      specifiers: ['react'],
+      kinds: ['import'],
+      importedNames: ['default as React'],
+      line: 2,
+    },
+  ],
+  unresolved: [{ specifier: './missing', kinds: ['import'], importedNames: [], line: 3 }],
+};
+
+export const FILE_DEPENDENTS: FileDependents = {
+  fileId: FILE_ID,
+  depth: 1,
+  files: [{ file: MAIN_FILE, distance: 1 }],
+  truncated: false,
 };

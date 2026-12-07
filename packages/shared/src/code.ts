@@ -50,18 +50,18 @@ export function hasIndexedContent(parseStatus: ParseStatus): boolean {
 const NULL_BYTE = String.fromCharCode(0);
 
 /**
- * `path` is a directory relative to the repository root; omitted or empty means the root.
- * Slashes around it are ignored. It may not contain a `..` segment or a null byte.
+ * A directory relative to the repository root; omitted or empty means the root. Slashes
+ * around it are ignored. It may not contain a `..` segment or a null byte.
  */
-export const fileTreeQuerySchema = z.strictObject({
-  path: z
-    .string()
-    .max(1024)
-    .refine((value) => !value.includes(NULL_BYTE), 'must not contain a null byte')
-    .refine((value) => !value.split('/').includes('..'), 'must not contain ".." segments')
-    .default('')
-    .transform((value) => value.replace(/^\/+|\/+$/g, '')),
-});
+export const directoryPathSchema = z
+  .string()
+  .max(1024)
+  .refine((value) => !value.includes(NULL_BYTE), 'must not contain a null byte')
+  .refine((value) => !value.split('/').includes('..'), 'must not contain ".." segments')
+  .default('')
+  .transform((value) => value.replace(/^\/+|\/+$/g, ''));
+
+export const fileTreeQuerySchema = z.strictObject({ path: directoryPathSchema });
 export type FileTreeQuery = z.infer<typeof fileTreeQuerySchema>;
 
 export const directoryEntrySchema = z.object({
@@ -121,14 +121,16 @@ export const symbolSummarySchema = z.object({
 });
 export type SymbolSummary = z.infer<typeof symbolSummarySchema>;
 
-const symbolFileSchema = z.object({
+/** Enough of a file to name it and to link to it. */
+export const fileRefSchema = z.object({
   id: z.uuid(),
   path: z.string(),
   language: z.string().nullable(),
 });
+export type FileRef = z.infer<typeof fileRefSchema>;
 
 /** A symbol together with the file it is in. */
-export const symbolMatchSchema = symbolSummarySchema.extend({ file: symbolFileSchema });
+export const symbolMatchSchema = symbolSummarySchema.extend({ file: fileRefSchema });
 export type SymbolMatch = z.infer<typeof symbolMatchSchema>;
 
 /**
@@ -150,11 +152,63 @@ export type SymbolSearchQuery = z.infer<typeof symbolSearchQuerySchema>;
 export const symbolSearchResponseSchema = z.object({ data: z.array(symbolMatchSchema) });
 export type SymbolSearchResponse = z.infer<typeof symbolSearchResponseSchema>;
 
+export const referenceKindSchema = z.enum([
+  'call',
+  'instantiate',
+  'extends',
+  'implements',
+  'type_ref',
+]);
+export type ReferenceKind = z.infer<typeof referenceKindSchema>;
+
+/**
+ * How it was worked out what a name stands for, from most to least certain. Nothing is
+ * inferred from types, so `name_match` is a guess: the one exported symbol of the
+ * repository with that name.
+ */
+export const referenceResolutionSchema = z.enum([
+  /** Followed through the file's imports to the symbol. */
+  'import_resolved',
+  /** Defined in the same file. */
+  'same_file',
+  /** Not imported and not defined in the file; exactly one exported symbol has the name. */
+  'name_match',
+  /** Leads to no symbol of the repository: a package, a built-in, or something unknown. */
+  'unresolved',
+]);
+export type ReferenceResolution = z.infer<typeof referenceResolutionSchema>;
+
+/**
+ * One use of a name by a symbol, seen from one of its two ends. Among `callers` the other
+ * end is the symbol that uses this one (`null`: the top level of `file`); among `callees`
+ * it is the symbol the name leads to (`null`, with `file`, when it leads to none).
+ */
+export const symbolReferenceSchema = z.object({
+  kind: referenceKindSchema,
+  resolution: referenceResolutionSchema,
+  /** The name as it is written at the use, e.g. `helper` or `lib.helper`. */
+  name: z.string(),
+  /** The line of the use, in the file of the symbol that uses the name. */
+  line: z.number().int().positive(),
+  symbol: symbolSummarySchema.nullable(),
+  file: fileRefSchema.nullable(),
+});
+export type SymbolReference = z.infer<typeof symbolReferenceSchema>;
+
+/** At most this many callers and this many callees come with a symbol. */
+export const SYMBOL_REFERENCE_LIMIT = 100;
+
 export const symbolDetailSchema = symbolMatchSchema.extend({
   docstring: z.string().nullable(),
   parent: symbolSummarySchema.nullable(),
   /** Direct members, in source order. */
   children: z.array(symbolSummarySchema),
+  /** Uses of this symbol elsewhere, by file and line; the first `SYMBOL_REFERENCE_LIMIT`. */
+  callers: z.array(symbolReferenceSchema),
+  callerCount: z.number().int().nonnegative(),
+  /** Names this symbol uses, by line; the first `SYMBOL_REFERENCE_LIMIT`. */
+  callees: z.array(symbolReferenceSchema),
+  calleeCount: z.number().int().nonnegative(),
 });
 export type SymbolDetail = z.infer<typeof symbolDetailSchema>;
 

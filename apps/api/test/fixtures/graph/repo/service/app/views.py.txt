@@ -1,0 +1,21 @@
+import os
+
+import app.util.text
+from . import models
+from .models import User as U
+from app import User
+from app.util.text import slugify
+from app.util import text as text_module
+
+
+def index():
+    first = models.User()
+    second = U()
+    third = User()
+    first.save()
+    return slugify(os.getcwd()) + app.util.text.slugify("x") + text_module.slugify("y")
+
+
+def detail(render):
+    render()
+    return shout("hello")

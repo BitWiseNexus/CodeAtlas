@@ -1,0 +1,25 @@
+import React from 'react';
+import { readFile } from 'node:fs/promises';
+import merge from 'lodash/merge';
+import { z } from '@scope/validation/zod';
+import { App } from './app.js';
+import { add } from '@/lib/math';
+import multiply from '@math';
+import { gone } from '@/lib/gone';
+import { nothing } from './missing';
+import './styles.css';
+
+export async function main(): Promise<void> {
+  const app = new App();
+  app.start();
+  add(1, multiply(2, 3));
+  const lazy = await import('./lazy');
+  legacyInit();
+  readFile('x');
+  merge({}, {});
+  React.createElement('div');
+  z.object({});
+  gone();
+  nothing();
+  console.log(lazy);
+}

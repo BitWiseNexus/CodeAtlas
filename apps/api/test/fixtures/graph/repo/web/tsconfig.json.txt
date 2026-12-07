@@ -1,0 +1,10 @@
+{
+  // Aliases used by the sources below.
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"],
+      "@math": ["src/lib/math.ts"],
+    },
+  },
+}

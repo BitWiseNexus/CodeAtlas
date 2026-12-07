@@ -65,7 +65,7 @@ const SIGNATURE_LIMIT = 300;
 const DOCSTRING_LIMIT = 2000;
 
 /** Node types whose inside is a local scope: definitions in there are not symbols. */
-const FUNCTION_LIKE = new Set([
+export const FUNCTION_LIKE: ReadonlySet<string> = new Set([
   'function_declaration',
   'function_expression',
   'arrow_function',
@@ -364,18 +364,27 @@ function unitKind(kind: SymbolKind): Unit['kind'] {
  * Tree-sitter recovers and whatever it still recognises is returned.
  */
 export function extract(grammar: LoadedGrammar, source: string): Extraction {
+  return withTree(grammar, source, (root) => readStructure(root, grammar, source));
+}
+
+/**
+ * Parses a source file and hands its tree to `use`, for callers that read more out of it
+ * than `extract` does. The tree is gone when this returns, so `use` must not be async.
+ */
+export function withTree<T>(grammar: LoadedGrammar, source: string, use: (root: Node) => T): T {
   const tree = grammar.parser.parse(source);
   if (tree === null) {
     throw new Error('The parser returned no tree');
   }
   try {
-    return read(tree.rootNode, grammar, source);
+    return use(tree.rootNode);
   } finally {
     tree.delete();
   }
 }
 
-function read(root: Node, grammar: LoadedGrammar, source: string): Extraction {
+/** The symbols and the statement structure of a tree that is already parsed. */
+export function readStructure(root: Node, grammar: LoadedGrammar, source: string): Extraction {
   const python = grammar.name === 'python';
   const definitions = new Map<number, Definition>();
   const callees: Extraction['callees'] = [];

@@ -1,10 +1,14 @@
 import {
   fileContentResponseSchema,
+  fileDependenciesResponseSchema,
+  fileDependentsResponseSchema,
   fileDetailResponseSchema,
   fileTreeResponseSchema,
   symbolDetailResponseSchema,
   symbolSearchResponseSchema,
   type FileContent,
+  type FileDependencies,
+  type FileDependents,
   type FileDetail,
   type FileTree,
   type SymbolDetail,
@@ -32,6 +36,14 @@ export function fileQueryKey(repositoryId: string, fileId: string) {
 
 export function fileContentQueryKey(repositoryId: string, fileId: string) {
   return [...fileQueryKey(repositoryId, fileId), 'content'] as const;
+}
+
+export function fileDependenciesQueryKey(repositoryId: string, fileId: string) {
+  return [...fileQueryKey(repositoryId, fileId), 'dependencies'] as const;
+}
+
+export function fileDependentsQueryKey(repositoryId: string, fileId: string) {
+  return [...fileQueryKey(repositoryId, fileId), 'dependents'] as const;
 }
 
 export function symbolSearchQueryKey(repositoryId: string, text: string) {
@@ -89,6 +101,32 @@ export async function fetchFileContent(
   return parseResponse(fileContentResponseSchema, response).data;
 }
 
+/** The files and packages a file imports, and the imports that lead to no file. */
+export async function fetchFileDependencies(
+  repositoryId: string,
+  fileId: string,
+  signal?: AbortSignal,
+): Promise<FileDependencies> {
+  const response = await apiClient.get<unknown>(
+    `${filesPath(repositoryId)}/${encodeURIComponent(fileId)}/dependencies`,
+    signal ? { signal } : {},
+  );
+  return parseResponse(fileDependenciesResponseSchema, response).data;
+}
+
+/** The files that import a file directly. */
+export async function fetchFileDependents(
+  repositoryId: string,
+  fileId: string,
+  signal?: AbortSignal,
+): Promise<FileDependents> {
+  const response = await apiClient.get<unknown>(
+    `${filesPath(repositoryId)}/${encodeURIComponent(fileId)}/dependents`,
+    signal ? { signal } : {},
+  );
+  return parseResponse(fileDependentsResponseSchema, response).data;
+}
+
 /** Symbols whose name matches `text`, best matches first. */
 export async function searchSymbols(
   repositoryId: string,
@@ -102,7 +140,7 @@ export async function searchSymbols(
   return parseResponse(symbolSearchResponseSchema, response).data;
 }
 
-/** One symbol with its documentation, its file, its parent and its members. */
+/** One symbol with its documentation, its file, its parent, its members and its uses. */
 export async function fetchSymbol(
   repositoryId: string,
   symbolId: string,

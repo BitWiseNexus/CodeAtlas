@@ -1,0 +1,11 @@
+const { add } = require('../src/lib/math');
+const lib = require('../src/lib');
+const path = require('path');
+
+function legacyInit() {
+  add(1, 2);
+  lib.add(3, 4);
+  path.join('a', 'b');
+}
+
+module.exports = { legacyInit };

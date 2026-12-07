@@ -1,0 +1,30 @@
+import { add as plus, Calculator, shapes } from './lib';
+import type { Shape, Id } from './lib/types';
+import * as math from './lib/math';
+
+class Base {
+  render(): void {}
+}
+
+export class App extends Base implements Shape {
+  id: Id = 'app';
+
+  start(): void {
+    const calculator = Calculator.create();
+    calculator.sum();
+    plus(1, 2);
+    math.add(1, 2);
+    this.render();
+    this.draw();
+    new Calculator();
+    describeShape(this);
+  }
+
+  draw(): shapes.Shape {
+    return this;
+  }
+}
+
+function describeShape(shape: Shape): string {
+  return String(shape);
+}

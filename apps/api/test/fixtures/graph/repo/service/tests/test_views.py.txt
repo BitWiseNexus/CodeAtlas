@@ -1,0 +1,11 @@
+import requests
+from app.views import index
+from app.missing import nothing
+from pkg.core import run
+
+
+def test_index():
+    assert index()
+    nothing()
+    requests.get("http://localhost")
+    run()

@@ -3,9 +3,13 @@ import { useEffect, useState } from 'react';
 import {
   fetchFile,
   fetchFileContent,
+  fetchFileDependencies,
+  fetchFileDependents,
   fetchFileTree,
   fetchSymbol,
   fileContentQueryKey,
+  fileDependenciesQueryKey,
+  fileDependentsQueryKey,
   fileQueryKey,
   fileTreeQueryKey,
   searchSymbols,
@@ -46,7 +50,23 @@ export function useFileContent(repositoryId: string, fileId: string | null, enab
   });
 }
 
-/** One symbol with its documentation. */
+/** What a file imports. */
+export function useFileDependencies(repositoryId: string, fileId: string) {
+  return useQuery({
+    queryKey: fileDependenciesQueryKey(repositoryId, fileId),
+    queryFn: ({ signal }) => fetchFileDependencies(repositoryId, fileId, signal),
+  });
+}
+
+/** The files that import the selected file. */
+export function useFileDependents(repositoryId: string, fileId: string) {
+  return useQuery({
+    queryKey: fileDependentsQueryKey(repositoryId, fileId),
+    queryFn: ({ signal }) => fetchFileDependents(repositoryId, fileId, signal),
+  });
+}
+
+/** One symbol with its documentation and its uses. */
 export function useSymbol(repositoryId: string, symbolId: string | null) {
   return useQuery({
     queryKey: symbolQueryKey(repositoryId, symbolId ?? 'none'),

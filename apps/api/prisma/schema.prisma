@@ -129,6 +129,8 @@ model Repository {
   files          File[]
   symbols        CodeSymbol[]
   chunks         CodeChunk[]
+  dependencies   FileDependency[]
+  references     SymbolReference[]
   activityEvents ActivityEvent[]
 
   @@unique([userId, githubRepoId])
@@ -235,10 +237,15 @@ model File {
   createdAt        DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  repository   Repository   @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
-  lastIndexRun IndexRun?    @relation(fields: [lastIndexRunId], references: [id], onDelete: SetNull)
+  repository   Repository        @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  lastIndexRun IndexRun?         @relation(fields: [lastIndexRunId], references: [id], onDelete: SetNull)
   symbols      CodeSymbol[]
   chunks       CodeChunk[]
+  /// Import statements written in this file.
+  imports      FileDependency[]  @relation("DependencySource")
+  /// Import statements elsewhere that lead to this file.
+  importedBy   FileDependency[]  @relation("DependencyTarget")
+  references   SymbolReference[]
 
   @@unique([repositoryId, path])
   @@index([repositoryId, language])
@@ -292,11 +299,15 @@ model CodeSymbol {
   endLine        Int        @map("end_line")
   isExported     Boolean    @map("is_exported")
 
-  repository Repository   @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
-  file       File         @relation(fields: [fileId], references: [id], onDelete: Cascade)
-  parent     CodeSymbol?  @relation("SymbolParent", fields: [parentSymbolId], references: [id], onDelete: Cascade)
-  children   CodeSymbol[] @relation("SymbolParent")
+  repository Repository        @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  file       File              @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  parent     CodeSymbol?       @relation("SymbolParent", fields: [parentSymbolId], references: [id], onDelete: Cascade)
+  children   CodeSymbol[]      @relation("SymbolParent")
   chunks     CodeChunk[]
+  /// What this symbol uses.
+  outgoing   SymbolReference[] @relation("ReferenceSource")
+  /// Where this symbol is used.
+  incoming   SymbolReference[] @relation("ReferenceTarget")
 
   @@index([fileId])
   @@index([repositoryId, name])
@@ -332,6 +343,89 @@ model CodeChunk {
   @@index([repositoryId, contentHash])
   @@index([symbolId])
   @@map("code_chunks")
+}
+
+enum DependencyKind {
+  import
+  require
+  dynamic_import
+  reexport
+
+  @@map("dependency_kind")
+}
+
+/// One import written in a file: a statement, or one imported name of a Python
+/// `from … import`. Where it leads is worked out again by every index run.
+model FileDependency {
+  id              String         @id @default(uuid(7)) @db.Uuid
+  repositoryId    String         @map("repository_id") @db.Uuid
+  sourceFileId    String         @map("source_file_id") @db.Uuid
+  /// The file the import leads to; null for an external package or an import that leads nowhere.
+  targetFileId    String?        @map("target_file_id") @db.Uuid
+  /// The module name as written.
+  specifier       String
+  kind            DependencyKind
+  isExternal      Boolean        @map("is_external")
+  externalPackage String?        @map("external_package")
+  /// As written: `name`, `name as local`, `default as local`, `* as local`, `*`.
+  importedNames   String[]       @default([]) @map("imported_names")
+  line            Int
+
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  source     File       @relation("DependencySource", fields: [sourceFileId], references: [id], onDelete: Cascade)
+  target     File?      @relation("DependencyTarget", fields: [targetFileId], references: [id], onDelete: SetNull)
+
+  @@index([sourceFileId])
+  @@index([targetFileId])
+  @@index([repositoryId, externalPackage])
+  @@map("file_dependencies")
+}
+
+enum ReferenceKind {
+  call
+  instantiate
+  extends
+  implements
+  type_ref
+
+  @@map("reference_kind")
+}
+
+/// How sure the link from a reference to its target is, best first.
+enum ReferenceResolution {
+  import_resolved
+  same_file
+  name_match
+  unresolved
+
+  @@map("reference_resolution")
+}
+
+/// A place where code uses a name: once per using symbol, name and kind. Which symbol the
+/// name stands for is worked out again by every index run.
+model SymbolReference {
+  id             String              @id @default(uuid(7)) @db.Uuid
+  repositoryId   String              @map("repository_id") @db.Uuid
+  sourceFileId   String              @map("source_file_id") @db.Uuid
+  /// The symbol the reference is written in; null for code outside any symbol.
+  sourceSymbolId String?             @map("source_symbol_id") @db.Uuid
+  targetSymbolId String?             @map("target_symbol_id") @db.Uuid
+  /// The name as written where it is used.
+  targetName     String              @map("target_name")
+  kind           ReferenceKind
+  resolution     ReferenceResolution
+  /// The first line the name is used on.
+  line           Int
+
+  repository   Repository  @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  sourceFile   File        @relation(fields: [sourceFileId], references: [id], onDelete: Cascade)
+  sourceSymbol CodeSymbol? @relation("ReferenceSource", fields: [sourceSymbolId], references: [id], onDelete: Cascade)
+  targetSymbol CodeSymbol? @relation("ReferenceTarget", fields: [targetSymbolId], references: [id], onDelete: SetNull)
+
+  @@index([sourceFileId])
+  @@index([sourceSymbolId])
+  @@index([targetSymbolId])
+  @@map("symbol_references")
 }
 
 /// Append-only feed of things that happened to a repository.

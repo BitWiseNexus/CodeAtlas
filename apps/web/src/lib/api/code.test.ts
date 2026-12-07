@@ -2,6 +2,8 @@ import { AxiosError, AxiosHeaders, type AxiosAdapter, type AxiosResponse } from 
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   FILE_CONTENT,
+  FILE_DEPENDENCIES,
+  FILE_DEPENDENTS,
   FILE_DETAIL,
   GREETER_DETAIL,
   GREETER_MATCH,
@@ -13,9 +15,13 @@ import {
   codeQueryKey,
   fetchFile,
   fetchFileContent,
+  fetchFileDependencies,
+  fetchFileDependents,
   fetchFileTree,
   fetchSymbol,
   fileContentQueryKey,
+  fileDependenciesQueryKey,
+  fileDependentsQueryKey,
   fileQueryKey,
   fileTreeQueryKey,
   searchSymbols,
@@ -125,6 +131,30 @@ describe('code API', () => {
     expect(requests[0]?.url).toBe(`/repositories/${ID}/symbols/${GREETER_DETAIL.id}`);
   });
 
+  it('loads what a file imports and what imports it', async () => {
+    let requests = respondWith(200, { data: FILE_DEPENDENCIES });
+    await expect(fetchFileDependencies(ID, FILE_DETAIL.id)).resolves.toEqual(FILE_DEPENDENCIES);
+    expect(requests[0]).toMatchObject({
+      method: 'get',
+      url: `/repositories/${ID}/files/${FILE_DETAIL.id}/dependencies`,
+    });
+
+    requests = respondWith(200, { data: FILE_DEPENDENTS });
+    await expect(fetchFileDependents(ID, FILE_DETAIL.id)).resolves.toEqual(FILE_DEPENDENTS);
+    expect(requests[0]?.url).toBe(`/repositories/${ID}/files/${FILE_DETAIL.id}/dependents`);
+    // Only direct importers are asked for: the default depth.
+    expect(requests[0]?.params).toBeUndefined();
+
+    respondWith(200, { data: { ...FILE_DEPENDENTS, files: [{ file: 'src/main.ts' }] } });
+    await expect(fetchFileDependents(ID, FILE_DETAIL.id)).rejects.toMatchObject({
+      code: 'UNEXPECTED_RESPONSE',
+    });
+    respondWith(200, { data: { ...GREETER_DETAIL, callers: [{ kind: 'whisper' }] } });
+    await expect(fetchSymbol(ID, GREETER_DETAIL.id)).rejects.toMatchObject({
+      code: 'UNEXPECTED_RESPONSE',
+    });
+  });
+
   it('rejects answers that do not match the contract', async () => {
     respondWith(200, { data: { ...FILE_DETAIL, parseStatus: 'exploded' } });
     await expect(fetchFile(ID, FILE_DETAIL.id)).rejects.toMatchObject({
@@ -146,6 +176,8 @@ describe('code API', () => {
       fileTreeQueryKey(ID, 'src'),
       fileQueryKey(ID, 'f'),
       fileContentQueryKey(ID, 'f'),
+      fileDependenciesQueryKey(ID, 'f'),
+      fileDependentsQueryKey(ID, 'f'),
       symbolSearchQueryKey(ID, 'greet'),
       symbolQueryKey(ID, 's'),
     ]) {

@@ -1,0 +1,6 @@
+def slugify(value):
+    return value.lower()
+
+
+def shout(value):
+    return value.upper()

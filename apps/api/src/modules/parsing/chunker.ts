@@ -2,10 +2,14 @@ import { createHash } from 'node:crypto';
 import type { Extraction, ExtractedSymbol, LineRange, Statement, Unit } from './extract.js';
 
 /**
- * Bump when a change to the rules in this file (or in fallback.ts) alters the chunks of
- * unchanged source: repositories indexed with another version are re-chunked in full.
+ * The version of everything that is derived from a file by parsing it: symbols, chunks,
+ * and its imports and uses of names. Bump when a change alters any of them for unchanged
+ * source: repositories indexed with another version have every file parsed again.
+ *
+ * 3: nothing about chunks changed; files indexed before the dependency graph existed have
+ * no imports or references stored, and are parsed once more to get them.
  */
-export const CHUNKER_VERSION = 2;
+export const CHUNKER_VERSION = 3;
 
 export type ChunkType =
   'function' | 'method' | 'class' | 'class_header' | 'module_preamble' | 'block' | 'doc' | 'text';

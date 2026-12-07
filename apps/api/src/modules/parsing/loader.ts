@@ -27,10 +27,21 @@ const QUERY_FILE: Readonly<Record<GrammarName, string>> = {
   python: 'python.scm',
 };
 
+/** What the dependency graph reads; JSX patterns only for the grammars that know JSX. */
+const GRAPH_QUERY_FILES: Readonly<Record<GrammarName, readonly string[]>> = {
+  typescript: ['typescript.scm'],
+  tsx: ['typescript.scm', 'jsx.scm'],
+  javascript: ['javascript.scm', 'jsx.scm'],
+  python: ['python.scm'],
+};
+
 export interface LoadedGrammar {
   name: GrammarName;
   parser: Parser;
+  /** Definitions, for symbols and chunks. */
   query: Query;
+  /** Imports and uses of names, for the dependency graph. */
+  graphQuery: Query;
 }
 
 /** The grammar for a file, by its extension, or null when CodeAtlas has none for it. */
@@ -57,14 +68,22 @@ async function load(name: GrammarName): Promise<LoadedGrammar> {
   runtime ??= Parser.init();
   await runtime;
 
-  const [grammar, querySource] = await Promise.all([
+  const [grammar, querySource, ...graphSources] = await Promise.all([
     readFile(grammarFile(name)),
     readFile(new URL(`./queries/${QUERY_FILE[name]}`, import.meta.url), 'utf8'),
+    ...GRAPH_QUERY_FILES[name].map((file) =>
+      readFile(new URL(`../graph/queries/${file}`, import.meta.url), 'utf8'),
+    ),
   ]);
   const language = await Language.load(grammar);
   const parser = new Parser();
   parser.setLanguage(language);
-  return { name, parser, query: new Query(language, querySource) };
+  return {
+    name,
+    parser,
+    query: new Query(language, querySource),
+    graphQuery: new Query(language, graphSources.join('\n')),
+  };
 }
 
 /**
