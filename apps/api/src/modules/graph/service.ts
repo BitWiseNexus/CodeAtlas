@@ -4,6 +4,7 @@ import {
   GRAPH_NODE_LIMIT,
   type DependencyGraph,
   type DependencyKind,
+  type ExternalPackageSummary,
   type FileDependencies,
   type FileDependents,
   type FileRef,
@@ -11,7 +12,7 @@ import {
   type GraphQuery,
 } from '@codeatlas/shared';
 import type { Db } from '../../lib/db.js';
-import { findDependents, findGraphEdges, findGraphNodes } from './queries.js';
+import { findDependents, findExternalPackages, findGraphEdges, findGraphNodes } from './queries.js';
 
 /**
  * Read access to the dependency graph that indexing stored. Every lookup includes the
@@ -30,6 +31,12 @@ export interface GraphService {
   ): Promise<FileDependents | null>;
   /** The imports between the files or the directories of a repository. */
   getGraph(repositoryId: string, query: GraphQuery): Promise<DependencyGraph>;
+  /** The outside packages that files under a directory import most, at most `limit`. */
+  getExternalPackages(
+    repositoryId: string,
+    pathPrefix: string,
+    limit: number,
+  ): Promise<ExternalPackageSummary[]>;
 }
 
 interface ImportGroup {
@@ -206,5 +213,8 @@ export function createGraphService(deps: { db: Db }): GraphService {
         truncated: found.length > GRAPH_NODE_LIMIT || edges.length > GRAPH_EDGE_LIMIT,
       };
     },
+
+    getExternalPackages: (repositoryId, pathPrefix, limit) =>
+      findExternalPackages(db, repositoryId, pathPrefix, limit),
   };
 }

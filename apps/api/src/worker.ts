@@ -1,8 +1,11 @@
 import { createAiFromEnv } from './ai/index.js';
 import { EnvValidationError, loadEnv, type Env } from './config/env.js';
+import { createAnalysisProcessor } from './jobs/processors/analysis.js';
 import { createEmbedChunksProcessor } from './jobs/processors/embedChunks.js';
 import { createMaintenanceProcessor } from './jobs/processors/maintenance.js';
 import {
+  createAnalysisQueue,
+  createAnalysisWorker,
   createEmbeddingQueue,
   createEmbeddingWorker,
   createIndexQueue,
@@ -14,7 +17,9 @@ import { tokenCipherFromEnv } from './lib/crypto.js';
 import { createDb } from './lib/db.js';
 import { createLogger } from './lib/logger.js';
 import { createRedis } from './lib/redis.js';
+import { recoverInterruptedAnalyses } from './modules/analysis/runs.js';
 import { createGithubModule } from './modules/github/index.js';
+import { createGraphService } from './modules/graph/service.js';
 import { createIndexOrchestrator } from './modules/indexing/orchestrator.js';
 import { recoverInterruptedRuns, sweepStaleSnapshots } from './modules/indexing/recovery.js';
 import { createIndexingService } from './modules/indexing/service.js';
@@ -122,6 +127,20 @@ const embeddingWorker = createEmbeddingWorker({
   },
 });
 
+// Analyses run one at a time; diagrams are drawn without AI when there is no key.
+const analysisQueue = createAnalysisQueue({ redisUrl: env.REDIS_URL, logger });
+const analysisProcessor = createAnalysisProcessor({
+  db,
+  logger,
+  ai,
+  graph: createGraphService({ db }),
+});
+const analysisWorker = createAnalysisWorker({
+  redisUrl: env.REDIS_URL,
+  logger,
+  handle: (job) => analysisProcessor.process(job),
+});
+
 const maintenanceProcessor = createMaintenanceProcessor({ db, logger, github, indexing });
 const maintenance = createMaintenance({
   redisUrl: env.REDIS_URL,
@@ -142,7 +161,11 @@ void maintenance.schedule().catch((error: unknown) => {
 });
 
 logger.info(
-  { env: env.NODE_ENV, queues: ['indexing', 'embedding', 'maintenance'], ai: ai !== null },
+  {
+    env: env.NODE_ENV,
+    queues: ['indexing', 'embedding', 'analysis', 'maintenance'],
+    ai: ai !== null,
+  },
   'Worker started',
 );
 if (ai === null) {
@@ -156,6 +179,7 @@ if (ai === null) {
 // active without a job behind them, and snapshot directories that were never removed.
 void Promise.allSettled([
   recoverInterruptedRuns({ db, queue: indexQueue, embeddingQueue, logger }),
+  recoverInterruptedAnalyses({ db, queue: analysisQueue, logger }),
   sweepStaleSnapshots(logger),
 ]).then((results) => {
   for (const result of results) {
@@ -183,9 +207,11 @@ function shutdown(signal: NodeJS.Signals): void {
     const results: PromiseSettledResult<unknown>[] = await Promise.allSettled([
       indexWorker.close(),
       embeddingWorker.close(),
+      analysisWorker.close(),
       maintenance.close(),
       indexQueue.close(),
       embeddingQueue.close(),
+      analysisQueue.close(),
     ]);
     results.push(...(await Promise.allSettled([db.$disconnect(), redis.quit()])));
     for (const result of results) {

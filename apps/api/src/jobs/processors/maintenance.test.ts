@@ -228,6 +228,7 @@ async function storedFor(repositoryId: string) {
     symbols: await ctx.db.codeSymbol.count({ where }),
     chunks: await ctx.db.codeChunk.count({ where }),
     chatSessions: await ctx.db.chatSession.count({ where }),
+    artifacts: await ctx.db.aiArtifact.count({ where }),
     chatMessages: await ctx.db.chatMessage.count({ where: { session: { repositoryId } } }),
     runs: await ctx.db.indexRun.count({ where }),
   };
@@ -237,6 +238,16 @@ describe('purge', () => {
   it('deletes the index and chats of a repository revoked more than seven days ago, and keeps the row and its runs', async () => {
     const { repositoryId } = await indexed();
     await chatAbout(repositoryId);
+    await ctx.db.aiArtifact.create({
+      data: {
+        repositoryId,
+        type: 'architecture_diagram',
+        title: 'Architecture',
+        format: 'mermaid',
+        content: 'flowchart LR',
+        status: 'ready',
+      },
+    });
     const before = await storedFor(repositoryId);
     expect(before.files).toBeGreaterThan(0);
     expect(before.chunks).toBeGreaterThan(0);
@@ -249,6 +260,7 @@ describe('purge', () => {
       symbols: 0,
       chunks: 0,
       chatSessions: 0,
+      artifacts: 0,
       chatMessages: 0,
       runs: before.runs,
     });
@@ -264,7 +276,9 @@ describe('purge', () => {
     const purged = await ctx.db.activityEvent.findMany({
       where: { repositoryId, type: 'repository.purged' },
     });
-    expect(purged.map((event) => event.data)).toEqual([{ files: before.files, chatSessions: 1 }]);
+    expect(purged.map((event) => event.data)).toEqual([
+      { files: before.files, chatSessions: 1, artifacts: 1 },
+    ]);
 
     // Nothing is left to delete, so the next purge leaves it alone.
     expect(await processor().purge()).toMatchObject({ repositoriesPurged: 0 });

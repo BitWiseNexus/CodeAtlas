@@ -10,9 +10,11 @@ export type AiPriority = 'interactive' | 'background';
 
 /**
  * What a call is for; recorded with its usage. `chat` is a chat answer and the embedding
- * of a chat question; `chat_condense` rewrites a follow-up into a question of its own.
+ * of a chat question; `chat_condense` rewrites a follow-up into a question of its own;
+ * `architecture` names the parts of an architecture diagram.
  */
-export type AiFeature = 'embedding' | 'search' | 'check' | 'chat' | 'chat_condense';
+export type AiFeature =
+  'embedding' | 'search' | 'check' | 'chat' | 'chat_condense' | 'architecture';
 
 /** The requests and input tokens a role may use: per minute, and requests per day. */
 export interface RoleLimits {
@@ -45,6 +47,11 @@ export interface GenerateRequest {
   prompt: string;
   temperature?: number;
   maxOutputTokens?: number;
+  /**
+   * Asks for JSON that follows this schema (a JSON Schema object). The answer still has to
+   * be validated: the service is not guaranteed to keep to it.
+   */
+  responseJsonSchema?: Readonly<Record<string, unknown>>;
 }
 
 export interface GenerateResult {

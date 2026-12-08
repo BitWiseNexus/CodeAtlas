@@ -31,6 +31,7 @@ model User {
   activityEvents   ActivityEvent[]
   aiUsage          AiUsage[]
   chatSessions     ChatSession[]
+  analysisRuns     AnalysisRun[]
 
   @@map("users")
 }
@@ -139,6 +140,8 @@ model Repository {
   activityEvents ActivityEvent[]
   aiUsage        AiUsage[]
   chatSessions   ChatSession[]
+  analysisRuns   AnalysisRun[]
+  aiArtifacts    AiArtifact[]
 
   @@unique([userId, githubRepoId])
   @@index([githubRepoId])
@@ -582,4 +585,93 @@ model ChatMessage {
 
   @@index([sessionId, createdAt])
   @@map("chat_messages")
+}
+
+enum AnalysisType {
+  architecture
+  findings_scan
+  onboarding
+  file_summaries
+  pr_analysis
+
+  @@map("analysis_type")
+}
+
+enum ArtifactType {
+  architecture_diagram
+  dependency_diagram
+  onboarding_doc
+  repo_overview
+  module_summary
+
+  @@map("artifact_type")
+}
+
+enum ArtifactStatus {
+  generating
+  ready
+  failed
+  stale
+
+  @@map("artifact_status")
+}
+
+/// One asynchronous AI analysis of a repository, mirroring `index_runs`.
+///
+/// A partial unique index, written by hand in the migration, allows only one run of each
+/// type per repository in status `queued` or `running`.
+model AnalysisRun {
+  id            String       @id @default(uuid(7)) @db.Uuid
+  repositoryId  String       @map("repository_id") @db.Uuid
+  requestedBy   String?      @map("requested_by") @db.Uuid
+  type          AnalysisType
+  /// `{ pathPrefix }`, or null for the whole repository.
+  scope         Json?
+  status        RunStatus    @default(queued)
+  progressDone  Int          @default(0) @map("progress_done")
+  progressTotal Int          @default(0) @map("progress_total")
+  /// The indexed commit the analysis read.
+  commitSha     String?      @map("commit_sha")
+  errorCode     String?      @map("error_code")
+  errorMessage  String?      @map("error_message")
+  startedAt     DateTime?    @map("started_at") @db.Timestamptz(3)
+  finishedAt    DateTime?    @map("finished_at") @db.Timestamptz(3)
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  repository Repository   @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  requester  User?        @relation(fields: [requestedBy], references: [id], onDelete: SetNull)
+  artifacts  AiArtifact[]
+
+  @@index([repositoryId, type, createdAt(sort: Desc)])
+  @@map("analysis_runs")
+}
+
+/// A generated document about a repository: the latest one per type and scope.
+model AiArtifact {
+  id            String         @id @default(uuid(7)) @db.Uuid
+  repositoryId  String         @map("repository_id") @db.Uuid
+  analysisRunId String?        @map("analysis_run_id") @db.Uuid
+  type          ArtifactType
+  /// The path prefix the artifact is about; empty for the whole repository.
+  scopeKey      String         @default("") @map("scope_key")
+  title         String
+  /// `markdown`, `mermaid` or `json`.
+  format        String
+  content       String
+  /// Structured companion data, e.g. the nodes and edges behind a diagram.
+  data          Json?
+  status        ArtifactStatus
+  commitSha     String?        @map("commit_sha")
+  /// Hash of everything the artifact was made from; unchanged means reuse, not regenerate.
+  inputHash     String?        @map("input_hash")
+  model         String?
+  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  repository  Repository   @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  analysisRun AnalysisRun? @relation(fields: [analysisRunId], references: [id], onDelete: SetNull)
+
+  @@unique([repositoryId, type, scopeKey])
+  @@index([analysisRunId])
+  @@map("ai_artifacts")
 }

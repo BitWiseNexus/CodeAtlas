@@ -1,3 +1,4 @@
+export * from './analysis.js';
 export * from './api.js';
 export * from './auth.js';
 export * from './chat.js';
@@ -6,6 +7,7 @@ export * from './github.js';
 export * from './graph.js';
 export * from './health.js';
 export * from './indexing.js';
+export * from './mermaid.js';
 export * from './repositories.js';
 export * from './search.js';
 export * from './usage.js';

@@ -271,3 +271,37 @@ export async function findCycles(db: Db, repositoryId: string): Promise<string[]
   `;
   return stronglyConnected(rows.map((row) => [row.source, row.target] as const));
 }
+
+export interface ExternalPackageRow {
+  name: string;
+  imports: number;
+  files: number;
+}
+
+/**
+ * The packages from outside the repository that files under a directory import, those
+ * used by the most files first; at most `limit` rows. An import without a package name
+ * (an address, say) is not counted.
+ */
+export function findExternalPackages(
+  db: Db,
+  repositoryId: string,
+  pathPrefix: string,
+  limit: number,
+): Promise<ExternalPackageRow[]> {
+  const prefix = pathPrefix === '' ? '' : `${pathPrefix}/`;
+  return db.$queryRaw<ExternalPackageRow[]>`
+    SELECT d.external_package AS name,
+           COUNT(*)::int AS imports,
+           COUNT(DISTINCT d.source_file_id)::int AS files
+    FROM file_dependencies d
+    JOIN files f ON f.id = d.source_file_id
+    WHERE d.repository_id = ${repositoryId}::uuid
+      AND d.is_external
+      AND d.external_package IS NOT NULL
+      AND starts_with(f.path, ${prefix}::text)
+    GROUP BY d.external_package
+    ORDER BY files DESC, imports DESC, d.external_package COLLATE "C"
+    LIMIT ${limit}::int
+  `;
+}

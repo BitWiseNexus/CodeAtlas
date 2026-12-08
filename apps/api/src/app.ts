@@ -2,7 +2,7 @@ import express, { type Express, type RequestHandler } from 'express';
 import { createAiFromEnv } from './ai/index.js';
 import type { AiProvider } from './ai/types.js';
 import type { Env } from './config/env.js';
-import type { IndexQueue } from './jobs/queues.js';
+import type { AnalysisQueue, IndexQueue } from './jobs/queues.js';
 import { tokenCipherFromEnv } from './lib/crypto.js';
 import type { Db } from './lib/db.js';
 import type { Logger } from './lib/logger.js';
@@ -15,6 +15,8 @@ import { rateLimit } from './middleware/rateLimit.js';
 import { createRequireRepositoryAccess } from './middleware/repositoryAccess.js';
 import { requestId } from './middleware/requestId.js';
 import { securityMiddleware } from './middleware/security.js';
+import { createAnalysisRouter } from './modules/analysis/routes.js';
+import { createAnalysisService } from './modules/analysis/service.js';
 import { createAuthRouter } from './modules/auth/routes.js';
 import { createAuthService } from './modules/auth/service.js';
 import { createGithubModule } from './modules/github/index.js';
@@ -44,6 +46,8 @@ export interface AppDependencies {
   redis: Redis;
   /** Where index runs are handed to the worker process. */
   indexQueue: IndexQueue;
+  /** Where analysis runs are handed to the worker process. */
+  analysisQueue: AnalysisQueue;
   /** Used for every call to GitHub. Tests replace it with a fake; defaults to the global. */
   fetch?: typeof fetch;
   /**
@@ -117,6 +121,12 @@ export function createApp(deps: AppDependencies): Express {
   });
   const search = createSearchService({ db, redis, logger, ai });
   const chat = createChatService({ db, redis, logger, ai, search, code });
+  const analysis = createAnalysisService({
+    db,
+    logger,
+    queue: deps.analysisQueue,
+    verifyAccess: (repository) => indexing.verifyAccess(repository),
+  });
   const discovery = createGithubDiscoveryService({
     github,
     findConnected: (userId, reported) => repositories.findConnected(userId, reported),
@@ -185,6 +195,10 @@ export function createApp(deps: AppDependencies): Express {
   api.use('/repositories', createGraphRouter({ graph, requireRepositoryAccess }));
   api.use('/repositories', createSearchRouter({ search, requireRepositoryAccess, redis, logger }));
   api.use('/repositories', createChatRouter({ chat, requireRepositoryAccess, redis, logger }));
+  api.use(
+    '/repositories',
+    createAnalysisRouter({ analysis, requireRepositoryAccess, redis, logger }),
+  );
 
   app.use('/api/v1', api);
 

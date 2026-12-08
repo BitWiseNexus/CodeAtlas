@@ -78,6 +78,8 @@ export interface FakeAiProvider extends AiProvider {
   missingModels: Set<string>;
   /** What `generate` answers. */
   answer: string;
+  /** Answers `generate` gives first, one per call, before it falls back to `answer`. */
+  answers: string[];
   /** Every streaming request received, oldest first, without its signal. */
   readonly streamCalls: Omit<StreamRequest, 'signal'>[];
   /** The pieces `stream` answers with, in order. */
@@ -110,6 +112,7 @@ export function createFakeAiProvider(): FakeAiProvider {
     generateCalls: [],
     missingModels: new Set(),
     answer: 'OK',
+    answers: [],
     streamCalls: [],
     streamParts: ['OK'],
     streamFailAfter: null,
@@ -163,6 +166,7 @@ export function createFakeAiProvider(): FakeAiProvider {
       provider.generateCalls.length = 0;
       provider.missingModels.clear();
       provider.answer = 'OK';
+      provider.answers = [];
       provider.streamCalls.length = 0;
       provider.streamParts = ['OK'];
       provider.streamFailAfter = null;
@@ -195,10 +199,11 @@ export function createFakeAiProvider(): FakeAiProvider {
       if (failure !== null) {
         return Promise.reject(failure);
       }
+      const text = provider.answers.shift() ?? provider.answer;
       return Promise.resolve({
-        text: provider.answer,
+        text,
         inputTokens: Math.ceil(request.prompt.length / 4),
-        outputTokens: Math.ceil(provider.answer.length / 4),
+        outputTokens: Math.ceil(text.length / 4),
       });
     },
 

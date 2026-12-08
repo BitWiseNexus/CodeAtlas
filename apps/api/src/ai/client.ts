@@ -45,6 +45,8 @@ export interface AiGenerateRequest {
   prompt: string;
   temperature?: number;
   maxOutputTokens?: number;
+  /** Asks for JSON following this JSON Schema; see `GenerateRequest`. Not with `stream`. */
+  responseJsonSchema?: Readonly<Record<string, unknown>>;
 }
 
 export interface AiGenerateResult {
@@ -101,6 +103,12 @@ export interface Ai {
     context: AiCallContext,
     options: AiStreamOptions,
   ): Promise<AiGenerateResult>;
+  /**
+   * Whether today's budget of the role still has room for this many requests at this
+   * priority, and the service is not refusing the role. A check before work that needs
+   * several calls, so it is not started only to fail halfway; it reserves nothing.
+   */
+  canAfford(role: AiRole, requests: number, priority: AiPriority): Promise<boolean>;
   /** Today's use of each role, with the limits. */
   usage(): Promise<AiUsage>;
   /** Asks the service whether the configured models exist, and logs what is wrong. */
@@ -254,6 +262,9 @@ export function createAi(deps: AiDependencies): Ai {
       ...(request.maxOutputTokens === undefined
         ? {}
         : { maxOutputTokens: request.maxOutputTokens }),
+      ...(request.responseJsonSchema === undefined
+        ? {}
+        : { responseJsonSchema: request.responseJsonSchema }),
     };
   }
 
@@ -407,6 +418,14 @@ export function createAi(deps: AiDependencies): Ai {
       return withDowngrade(request.role, (role, downgraded) =>
         streamWith(role, request, context, options, downgraded),
       );
+    },
+
+    async canAfford(role, requests, priority) {
+      const snapshot = await limiter.snapshot(role);
+      if (snapshot.blockedUntil !== null) {
+        return false;
+      }
+      return limiter.capacity(role, priority).requestsPerDay - snapshot.requestsToday >= requests;
     },
 
     async usage() {

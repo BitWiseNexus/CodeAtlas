@@ -68,6 +68,8 @@ export interface TestContext {
   app: Express;
   /** The jobs the application has enqueued. Nothing runs them unless the test does. */
   queue: FakeIndexQueue;
+  /** The analysis jobs the application has enqueued; likewise never run by themselves. */
+  analysisQueue: FakeIndexQueue;
   /** Closes the database and Redis connections. Call in `afterAll`. */
   close: () => Promise<void>;
 }
@@ -113,6 +115,7 @@ export async function createTestContext(options: TestContextOptions = {}): Promi
   const redis = createRedis(env.REDIS_URL, logger);
   await waitForRedis(redis);
   const queue = createFakeIndexQueue();
+  const analysisQueue = createFakeIndexQueue();
 
   return {
     env,
@@ -120,12 +123,14 @@ export async function createTestContext(options: TestContextOptions = {}): Promi
     db,
     redis,
     queue,
+    analysisQueue,
     app: createApp({
       env,
       logger,
       db,
       redis,
       indexQueue: queue,
+      analysisQueue,
       fetch: options.fetch ?? noGithub,
       ...(options.aiProvider === undefined ? {} : { aiProvider: options.aiProvider }),
     }),

@@ -336,3 +336,87 @@ export function createEmbeddingWorker(options: EmbeddingWorkerOptions): IndexWor
 
   return { close: () => worker.close() };
 }
+
+export const ANALYSIS_QUEUE = 'analysis';
+/** Draws the architecture diagram of a repository or of one of its directories. */
+export const ARCHITECTURE_JOB_NAME = 'generate-architecture';
+
+/**
+ * The queue of analysis runs. A job carries the run's and the repository's IDs; what to
+ * analyse is read from the run. One attempt: a run that fails says so on its row and is
+ * started again by the user, never behind their back, because a run may spend AI quota.
+ */
+export type AnalysisQueue = IndexQueue;
+
+export function createAnalysisQueue(options: Omit<IndexQueueOptions, 'backoffMs'>): AnalysisQueue {
+  const { redisUrl, logger } = options;
+  const queue = new Queue<IndexJob>(ANALYSIS_QUEUE, {
+    connection: queueConnection(redisUrl),
+    defaultJobOptions: { attempts: 1, removeOnComplete: true, removeOnFail: true },
+  });
+  queue.on('error', (error) => {
+    logger.warn({ reason: error.message }, 'analysis queue connection error');
+  });
+
+  return {
+    async enqueue(job) {
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('The analysis queue did not accept the job in time'));
+        }, ENQUEUE_TIMEOUT_MS);
+      });
+      try {
+        await Promise.race([queue.add(ARCHITECTURE_JOB_NAME, job, { jobId: job.runId }), timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+
+    async isPending(runId) {
+      const job = await queue.getJob(runId);
+      if (job === undefined) {
+        return false;
+      }
+      const state = await job.getState();
+      return state !== 'completed' && state !== 'failed' && state !== 'unknown';
+    },
+
+    close: () => queue.close(),
+  };
+}
+
+export interface AnalysisWorkerOptions {
+  redisUrl: string;
+  logger: Logger;
+  /** Carries out the run. It ends the run itself, failed or not; throwing only logs. */
+  handle(job: IndexJob): Promise<void>;
+}
+
+/** Works through the analysis queue one run at a time: every run shares the AI quota. */
+export function createAnalysisWorker(options: AnalysisWorkerOptions): IndexWorker {
+  const { logger } = options;
+
+  const worker = new Worker<IndexJob>(
+    ANALYSIS_QUEUE,
+    async (job: Job<IndexJob>) => {
+      const parsed = indexJobSchema.safeParse(job.data);
+      if (job.name !== ARCHITECTURE_JOB_NAME || !parsed.success) {
+        // Not something this code enqueued. Retrying cannot fix it.
+        logger.error({ jobId: job.id }, 'discarding an unknown analysis job');
+        return;
+      }
+      await options.handle(parsed.data);
+    },
+    { connection: queueConnection(options.redisUrl), concurrency: 1 },
+  );
+
+  worker.on('error', (error) => {
+    logger.warn({ reason: error.message }, 'analysis worker connection error');
+  });
+  worker.on('failed', (job, error) => {
+    logger.warn({ jobId: job?.id, reason: error.message }, 'analysis job failed');
+  });
+
+  return { close: () => worker.close() };
+}

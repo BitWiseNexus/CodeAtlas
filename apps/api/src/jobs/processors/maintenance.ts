@@ -207,6 +207,10 @@ export function createMaintenanceProcessor(deps: MaintenanceDependencies) {
             const chatSessions = await tx.chatSession.deleteMany({
               where: { repositoryId: repository.id },
             });
+            // Diagrams name the repository's directories and describe its code.
+            const artifacts = await tx.aiArtifact.deleteMany({
+              where: { repositoryId: repository.id },
+            });
             await tx.repository.update({
               where: { id: repository.id },
               data: {
@@ -224,7 +228,11 @@ export function createMaintenanceProcessor(deps: MaintenanceDependencies) {
               repositoryId: repository.id,
               userId: null,
               type: 'repository.purged',
-              data: { files: files.count, chatSessions: chatSessions.count },
+              data: {
+                files: files.count,
+                chatSessions: chatSessions.count,
+                artifacts: artifacts.count,
+              },
             });
             return 'purged' as const;
           },

@@ -1,6 +1,6 @@
 import { createApp } from './app.js';
 import { EnvValidationError, loadEnv, type Env } from './config/env.js';
-import { createIndexQueue } from './jobs/queues.js';
+import { createAnalysisQueue, createIndexQueue } from './jobs/queues.js';
 import { createDb } from './lib/db.js';
 import { createLogger } from './lib/logger.js';
 import { createRedis } from './lib/redis.js';
@@ -22,7 +22,8 @@ const logger = createLogger(env, 'api');
 const db = createDb(env.DATABASE_URL);
 const redis = createRedis(env.REDIS_URL, logger);
 const indexQueue = createIndexQueue({ redisUrl: env.REDIS_URL, logger });
-const app = createApp({ env, logger, db, redis, indexQueue });
+const analysisQueue = createAnalysisQueue({ redisUrl: env.REDIS_URL, logger });
+const app = createApp({ env, logger, db, redis, indexQueue, analysisQueue });
 
 // Express 5 also calls the listen callback when binding fails, with the error as its argument.
 const server = app.listen(env.PORT, (error) => {
@@ -51,7 +52,12 @@ function shutdown(signal: NodeJS.Signals): void {
 }
 
 async function closeConnections(): Promise<void> {
-  const results = await Promise.allSettled([indexQueue.close(), db.$disconnect(), redis.quit()]);
+  const results = await Promise.allSettled([
+    indexQueue.close(),
+    analysisQueue.close(),
+    db.$disconnect(),
+    redis.quit(),
+  ]);
   for (const result of results) {
     if (result.status === 'rejected') {
       logger.warn({ err: result.reason as unknown }, 'error while closing a connection');

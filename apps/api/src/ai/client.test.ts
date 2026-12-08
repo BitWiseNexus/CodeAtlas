@@ -302,6 +302,21 @@ describe('generate', () => {
     ]);
   });
 
+  it('asks for JSON following a schema when one is given', async () => {
+    provider.answer = '{"ok":true}';
+    const schema = { type: 'object', properties: { ok: { type: 'boolean' } } };
+
+    await ai.generate(
+      { role: 'fast', prompt: 'Is it?', responseJsonSchema: schema },
+      { feature: 'architecture', priority: 'background' },
+    );
+
+    expect(provider.generateCalls).toEqual([
+      { model: 'test-fast', prompt: 'Is it?', responseJsonSchema: schema },
+    ]);
+    expect(await usageRows()).toMatchObject([{ feature: 'architecture', success: true }]);
+  });
+
   it('lets the fast model answer once the quality model has no requests left today', async () => {
     const context: AiCallContext = { feature: 'check', priority: 'interactive' };
     await ai.generate({ role: 'quality', prompt: 'one' }, context);
@@ -461,6 +476,29 @@ describe('stream', () => {
       ai.stream({ role: 'fast', prompt: 'q' }, CHAT, { onText: () => undefined }),
     ).rejects.toMatchObject({ name: 'AiQuotaError', scope: 'day' });
     expect(provider.streamCalls).toHaveLength(1);
+  });
+});
+
+describe('canAfford', () => {
+  it('says whether today still has room for the calls, at the priority asked', async () => {
+    // The quality role allows two requests a day; background work may use one of them.
+    expect(await ai.canAfford('quality', 1, 'background')).toBe(true);
+    expect(await ai.canAfford('quality', 2, 'background')).toBe(false);
+    expect(await ai.canAfford('quality', 2, 'interactive')).toBe(true);
+
+    await ai.generate({ role: 'quality', prompt: 'One.' }, BACKGROUND);
+    expect(await ai.canAfford('quality', 1, 'background')).toBe(false);
+    expect(await ai.canAfford('quality', 1, 'interactive')).toBe(true);
+    expect(provider.generateCalls).toHaveLength(1);
+  });
+
+  it('says no while the service refuses the role', async () => {
+    provider.fail('rate_limited');
+    await expect(ai.generate({ role: 'fast', prompt: 'Hi' }, BACKGROUND)).rejects.toThrow(
+      AiQuotaError,
+    );
+
+    expect(await ai.canAfford('fast', 1, 'interactive')).toBe(false);
   });
 });
 

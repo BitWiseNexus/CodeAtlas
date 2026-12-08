@@ -4,6 +4,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, inject, i
 import { resetRedis } from '../../test/context.js';
 import { createRedis, waitForRedis, type Redis } from '../lib/redis.js';
 import {
+  ANALYSIS_QUEUE,
+  createAnalysisQueue,
+  createAnalysisWorker,
   createEmbeddingQueue,
   createEmbeddingWorker,
   createIndexQueue,
@@ -382,6 +385,70 @@ describe('the embedding queue and its worker', () => {
 
       await eventually(() => handled.length === 1);
       expect(handled).toEqual([JOB]);
+    } finally {
+      await raw.close();
+    }
+  });
+});
+
+describe('the analysis queue and its worker', () => {
+  let analysisQueue: IndexQueue;
+  let analysisWorker: IndexWorker | null = null;
+
+  beforeEach(() => {
+    analysisQueue = createAnalysisQueue({ redisUrl, logger });
+  });
+
+  afterEach(async () => {
+    await analysisWorker?.close();
+    analysisWorker = null;
+    await analysisQueue.close();
+  });
+
+  it('hands a run to the worker once, with nothing but its two IDs, and never retries it', async () => {
+    await analysisQueue.enqueue(JOB);
+    await analysisQueue.enqueue(JOB);
+    const raw = new Queue(ANALYSIS_QUEUE, { connection: queueConnection(redisUrl) });
+    try {
+      const job = await raw.getJob(JOB.runId);
+      expect(job?.data).toEqual(JOB);
+      expect(job?.name).toBe('generate-architecture');
+      expect(job?.opts.attempts).toBe(1);
+    } finally {
+      await raw.close();
+    }
+
+    const handled: IndexJob[] = [];
+    analysisWorker = createAnalysisWorker({
+      redisUrl,
+      logger,
+      handle: (job) => {
+        handled.push(job);
+        return Promise.reject(new Error('fails once'));
+      },
+    });
+    await eventually(async () => !(await analysisQueue.isPending(JOB.runId)));
+    expect(handled).toEqual([JOB]);
+  });
+
+  it('discards a job of another name or with another payload', async () => {
+    const handled: IndexJob[] = [];
+    analysisWorker = createAnalysisWorker({
+      redisUrl,
+      logger,
+      handle: (job) => {
+        handled.push(job);
+        return Promise.resolve();
+      },
+    });
+    const raw = new Queue(ANALYSIS_QUEUE, { connection: queueConnection(redisUrl) });
+    try {
+      await raw.add('scan-findings', JOB, { jobId: 'other-name' });
+      await raw.add('generate-architecture', { ...JOB, prompt: 'x' }, { jobId: 'bad' });
+      await analysisQueue.enqueue(OTHER_JOB);
+
+      await eventually(() => handled.length === 1);
+      expect(handled).toEqual([OTHER_JOB]);
     } finally {
       await raw.close();
     }

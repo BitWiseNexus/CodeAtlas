@@ -85,7 +85,7 @@ export function createGeminiProvider(apiKey: string): AiProvider {
       }
     },
 
-    async generate({ model, system, prompt, temperature, maxOutputTokens }) {
+    async generate({ model, system, prompt, temperature, maxOutputTokens, responseJsonSchema }) {
       try {
         const response = await client.models.generateContent({
           model,
@@ -94,6 +94,9 @@ export function createGeminiProvider(apiKey: string): AiProvider {
             ...(system === undefined ? {} : { systemInstruction: system }),
             ...(temperature === undefined ? {} : { temperature }),
             ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+            ...(responseJsonSchema === undefined
+              ? {}
+              : { responseMimeType: 'application/json', responseJsonSchema }),
             httpOptions: { timeout: GENERATE_TIMEOUT_MS, retryOptions: NO_RETRIES },
           },
         });

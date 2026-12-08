@@ -8,7 +8,9 @@ export type ActivityType =
   | 'repository.purged'
   | 'push.received'
   | 'index.completed'
-  | 'index.failed';
+  | 'index.failed'
+  | 'analysis.completed'
+  | 'analysis.failed';
 
 export interface ActivityInput {
   repositoryId: string;
