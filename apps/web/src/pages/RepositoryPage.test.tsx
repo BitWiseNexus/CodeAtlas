@@ -204,6 +204,64 @@ describe('RepositoryPage', () => {
     });
   });
 
+  it('offers to sync an indexed repository, and still to index it all again', async () => {
+    fetchRepositoryMock.mockResolvedValueOnce(READY);
+    const started = {
+      ...QUEUED_RUN,
+      id: '0193a5c2-7b1e-7c3a-9f00-0000000000c2',
+      trigger: 'manual' as const,
+      type: 'incremental' as const,
+    };
+    fetchRepositoryMock.mockResolvedValue({ ...READY, status: 'indexing', latestRun: started });
+    fetchRunsMock.mockResolvedValue([COMPLETED_RUN]);
+    fetchRunMock.mockImplementation((_repositoryId, runId) =>
+      Promise.resolve(runId === started.id ? detailOf(started) : COMPLETED_DETAIL),
+    );
+    startMock.mockResolvedValue(started);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Sync now' }));
+
+    expect(await panel().findByText('Queued')).toBeInTheDocument();
+    expect(panel().getByText(/^Sync ·/)).toBeInTheDocument();
+    expect(startMock.mock.calls[0]?.slice(0, 2)).toEqual([REPOSITORY.id, 'incremental']);
+    await waitFor(() => {
+      expect(panel().getByRole('button', { name: 'Sync now' })).toBeDisabled();
+    });
+    expect(panel().getByRole('button', { name: 'Re-index' })).toBeDisabled();
+  });
+
+  it('asks for a full run from the re-index button', async () => {
+    fetchRepositoryMock.mockResolvedValue(READY);
+    fetchRunsMock.mockResolvedValue([COMPLETED_RUN]);
+    fetchRunMock.mockResolvedValue(COMPLETED_DETAIL);
+    startMock.mockResolvedValue({ ...QUEUED_RUN, trigger: 'manual' });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Re-index' }));
+
+    await waitFor(() => {
+      expect(startMock).toHaveBeenCalledTimes(1);
+    });
+    expect(startMock.mock.calls[0]?.slice(0, 2)).toEqual([REPOSITORY.id, 'full']);
+  });
+
+  it('offers no sync before the first index or once access is revoked', async () => {
+    fetchRepositoryMock.mockResolvedValue({ ...REPOSITORY, latestRun: null });
+    const first = renderPage();
+    await screen.findByRole('heading', { name: /octocat\/Hello-World/ });
+    expect(panel().getByRole('button', { name: 'Index now' })).toBeInTheDocument();
+    expect(panel().queryByRole('button', { name: 'Sync now' })).not.toBeInTheDocument();
+    first.queryClient.clear();
+    cleanup();
+
+    fetchRepositoryMock.mockResolvedValue({ ...READY, status: 'access_revoked' });
+    renderPage();
+    await screen.findByRole('heading', { name: /octocat\/Hello-World/ });
+    expect(panel().getByRole('button', { name: 'Check access again' })).toBeInTheDocument();
+    expect(panel().queryByRole('button', { name: 'Sync now' })).not.toBeInTheDocument();
+  });
+
   it('explains when a run cannot be started', async () => {
     fetchRepositoryMock.mockResolvedValue({ ...REPOSITORY, latestRun: null });
     startMock.mockRejectedValue(

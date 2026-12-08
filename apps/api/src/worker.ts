@@ -1,11 +1,13 @@
 import { createAiFromEnv } from './ai/index.js';
 import { EnvValidationError, loadEnv, type Env } from './config/env.js';
 import { createEmbedChunksProcessor } from './jobs/processors/embedChunks.js';
+import { createMaintenanceProcessor } from './jobs/processors/maintenance.js';
 import {
   createEmbeddingQueue,
   createEmbeddingWorker,
   createIndexQueue,
   createIndexWorker,
+  createMaintenance,
 } from './jobs/queues.js';
 import { tokenCipherFromEnv } from './lib/crypto.js';
 import { createDb } from './lib/db.js';
@@ -14,6 +16,7 @@ import { createRedis } from './lib/redis.js';
 import { createGithubModule } from './modules/github/index.js';
 import { createIndexOrchestrator } from './modules/indexing/orchestrator.js';
 import { recoverInterruptedRuns, sweepStaleSnapshots } from './modules/indexing/recovery.js';
+import { createIndexingService } from './modules/indexing/service.js';
 
 /** Index runs handled at the same time by one worker process. */
 const INDEXING_CONCURRENCY = 2;
@@ -70,11 +73,38 @@ const orchestrator = createIndexOrchestrator({
 });
 
 const indexQueue = createIndexQueue({ redisUrl: env.REDIS_URL, logger });
+const indexing = createIndexingService({ db, logger, queue: indexQueue, github });
+
+/**
+ * After a run ends: if a newer commit was seen meanwhile, its follow-up run starts now.
+ * Never fails the job that just ended.
+ */
+async function followUp(repositoryId: string): Promise<void> {
+  try {
+    const run = await indexing.startPendingRun(repositoryId);
+    if (run !== null) {
+      logger.info({ runId: run.id, repositoryId }, 'follow-up index run started');
+    }
+  } catch (error) {
+    logger.warn(
+      { repositoryId, reason: error instanceof Error ? error.message : 'unknown' },
+      'could not start the follow-up index run',
+    );
+  }
+}
+
 const indexWorker = createIndexWorker({
   redisUrl: env.REDIS_URL,
   logger,
   concurrency: INDEXING_CONCURRENCY,
-  handle: (job, attempt) => orchestrator.run(job.runId, attempt),
+  handle: async (job, attempt) => {
+    try {
+      await orchestrator.run(job.runId, attempt);
+    } finally {
+      // Does nothing while the run is still active (it waits for embedding or a retry).
+      await followUp(job.repositoryId);
+    }
+  },
 });
 
 const embedder = createEmbedChunksProcessor({ db, logger, ai });
@@ -83,12 +113,31 @@ const embeddingWorker = createEmbeddingWorker({
   logger,
   handle: async (job, attempt) => {
     const outcome = await embedder.process(job, attempt);
-    return outcome.state === 'waiting' ? outcome.until : null;
+    if (outcome.state === 'waiting') {
+      return outcome.until;
+    }
+    await followUp(job.repositoryId);
+    return null;
   },
 });
 
+const maintenanceProcessor = createMaintenanceProcessor({ db, logger, github, indexing });
+const maintenance = createMaintenance({
+  redisUrl: env.REDIS_URL,
+  logger,
+  handle: async () => {
+    await maintenanceProcessor.reconcile();
+  },
+});
+void maintenance.schedule().catch((error: unknown) => {
+  logger.warn(
+    { reason: error instanceof Error ? error.message : 'unknown' },
+    'could not schedule the reconciliation with GitHub',
+  );
+});
+
 logger.info(
-  { env: env.NODE_ENV, queues: ['indexing', 'embedding'], ai: ai !== null },
+  { env: env.NODE_ENV, queues: ['indexing', 'embedding', 'maintenance'], ai: ai !== null },
   'Worker started',
 );
 if (ai === null) {
@@ -129,6 +178,7 @@ function shutdown(signal: NodeJS.Signals): void {
     const results: PromiseSettledResult<unknown>[] = await Promise.allSettled([
       indexWorker.close(),
       embeddingWorker.close(),
+      maintenance.close(),
       indexQueue.close(),
       embeddingQueue.close(),
     ]);

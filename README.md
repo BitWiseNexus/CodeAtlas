@@ -150,9 +150,23 @@ The AI features (so far: embedding the code so that it can be searched by meanin
 
 ## Indexing
 
-Indexing runs in the worker process, which `npm run dev` starts together with the API. A run is started when a repository is connected, and again whenever you press **Re-index** on the repository's page (`/repos/<id>`, reached by clicking its name). The page shows the progress while the run is under way, the result, and the recent runs.
+Indexing runs in the worker process, which `npm run dev` starts together with the API. A run is started when a repository is connected, and again whenever you press **Sync now** or **Re-index** on the repository's page (`/repos/<id>`, reached by clicking its name). The page shows the progress while the run is under way, the result, and the recent runs, each marked _Full index_ or _Sync_.
 
-What a run does at this stage:
+There are two kinds of run:
+
+- **Full index** (the first run, and **Re-index**) downloads the whole snapshot of the tracked branch, as described below.
+- **Sync** (**Sync now**, shown once a repository has an index) asks GitHub for the list of files at the branch's newest commit and reads only the files whose content changed since the last index, each checked against its git hash. Everything after that is the same as in a full index, so both give the same result. A sync downloads the whole snapshot instead when that is safer or cheaper:
+  - when nothing is indexed yet;
+  - after an update of CodeAtlas changed how files are cut into chunks;
+  - when GitHub's file list is cut short (very large repositories);
+  - when more than 200 files would have to be read;
+  - when a `.gitattributes` file uses `export-ignore` or `export-subst`, which change what GitHub's snapshot contains.
+
+  The run is then shown as a full index.
+
+**Keeping up with GitHub:** while the worker runs, it asks GitHub once an hour (and once when it starts) where the tracked branch of each indexed repository points, and starts a sync for every repository that is behind. These runs show "Newer commit found" as their reason. If a newer commit is seen while a run is under way, it is synced as soon as that run ends. Pushes are not yet noticed immediately; press **Sync now** to bring a repository up to date at once. The hourly check never changes a repository's access state. It skips a commit whose run already failed until a newer one arrives.
+
+What a full index does:
 
 1. Looks up the commit the tracked branch points at and downloads GitHub's snapshot (a `tar.gz`) of exactly that commit into a temporary directory, which is removed again when the run ends, whether it succeeded or failed.
 2. Lists every file with its size and git blob hash, and decides which ones to index.
@@ -376,7 +390,7 @@ If `TOKEN_ENCRYPTION_KEY` is lost or changed, the stored GitHub tokens can no lo
 - Every endpoint except the health checks and the two sign-in endpoints requires a session; without one the answer is `401 UNAUTHENTICATED`.
 - `POST`, `PUT`, `PATCH` and `DELETE` requests must carry `X-Requested-With: codeatlas` and an `Origin` header equal to `WEB_ORIGIN`; otherwise the answer is `403 CSRF_REJECTED`.
 - A route with a repository ID in its path answers `404 NOT_FOUND` when the repository is not yours, and `403 REPOSITORY_ACCESS_REVOKED` when GitHub no longer grants access to it. Connecting a repository twice answers `409 CONFLICT`.
-- `POST /repositories/:id/index-runs` answers `202` with the run it started, or `200` with the run already under way. A repository can be indexed ten times an hour.
+- `POST /repositories/:id/index-runs` takes an optional `{ "mode": "full" | "incremental" }` (default `full`; `incremental` is **Sync now**) and answers `202` with the run it started, or `200` with the run already under way. A run's `type` says what it did (`incremental` becomes `full` when the sync had to download the snapshot), and its `trigger` is `initial`, `manual` or `reconcile` (the hourly check, or a newer commit seen during a run). A repository can be started by hand ten times an hour.
 - `GET /repositories/:id/files?path=` lists one level of the file tree, `GET /repositories/:id/files/:fileId` returns a file's symbols and chunk ranges, and `GET /repositories/:id/files/:fileId/content` its indexed text (`422 UNSUPPORTED` for a file that was left out). `GET /repositories/:id/symbols?q=` looks symbols up by name and `GET /repositories/:id/symbols/:symbolId` returns one with its members and up to 100 each of its callers and callees, with the full counts.
 - `GET /repositories/:id/files/:fileId/dependencies` lists what a file imports (files, packages, imports not found). `GET /repositories/:id/files/:fileId/dependents?depth=` lists the files that import it, directly or through up to `depth` steps (1 to 5, default 1; at most 500 files, with `truncated` set when there are more). `GET /repositories/:id/graph?level=&pathPrefix=&depth=` returns nodes and weighted edges for files (`level=file`) or for directories grouped `depth` levels below `pathPrefix` (`level=directory`, the default), at most 200 nodes and 2,000 edges.
 - `POST /repositories/:id/search` takes `{ "query", "mode"?, "limit"?, "filters"? }` (`mode` is `hybrid`, `semantic` or `lexical`; `limit` 1 to 50, default 10; `filters` may hold `pathPrefix`, `languages` and `kinds`) and answers `{ "data": [...], "meta": { "mode", "semantic", "embeddedChunks", "totalChunks" } }`. `meta.semantic` says whether search by meaning took part (`used`, `partial`) or why not (`not_requested`, `not_configured`, `ack_required`, `no_embeddings`, `quota_exhausted`, `unavailable`). In `semantic` mode those reasons are errors instead: `403 AI_ACK_REQUIRED`, `409 REPOSITORY_NOT_READY`, `429 AI_QUOTA_EXHAUSTED` (with `details.resetsAt`), `502` or `503 AI_UNAVAILABLE`. A repository that was never indexed answers `409 REPOSITORY_NOT_READY` in every mode. Thirty searches a minute per user.

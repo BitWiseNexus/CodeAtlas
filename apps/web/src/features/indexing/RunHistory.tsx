@@ -4,6 +4,7 @@ import {
   formatDateTime,
   RUN_STATUS_CLASSES,
   RUN_STATUS_LABELS,
+  runTypeLabel,
   triggerLabel,
 } from './labels';
 
@@ -51,7 +52,10 @@ export function RunHistory({ runs }: RunHistoryProps) {
                   {formatDateTime(run.startedAt ?? run.createdAt)}
                 </time>
               </td>
-              <td className="px-4 py-2 text-slate-300">{triggerLabel(run.trigger)}</td>
+              <td className="px-4 py-2 text-slate-300">
+                {triggerLabel(run.trigger)}
+                <span className="block text-xs text-slate-500">{runTypeLabel(run.type)}</span>
+              </td>
               <td className="px-4 py-2">
                 <span
                   className={`rounded-full border px-2 py-0.5 text-xs ${RUN_STATUS_CLASSES[run.status]}`}

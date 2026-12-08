@@ -34,6 +34,12 @@ import { createImportResolver, isScriptConfig, type ImportTarget } from '../grap
 import { countPending, createVectorCarry, discardOtherModels } from '../embeddings/store.js';
 import { CHUNKER_VERSION, parseFile, type ParsedFile } from '../parsing/index.js';
 import { detectLanguage, inspectContent } from './filter.js';
+import {
+  fetchPlanned,
+  MAX_CONFIG_BYTES,
+  planIncremental,
+  type FallbackReason,
+} from './incremental.js';
 import { completeRun, failRun, RUN_ERROR_MESSAGES } from './runs.js';
 
 /** Every snapshot is unpacked into its own directory with this prefix under the temp root. */
@@ -47,8 +53,6 @@ const BATCH_SIZE = 500;
 const WRITE_BATCH_CHARACTERS = 4_000_000;
 /** Used when the caller sets no limit of its own (tests). */
 const DEFAULT_MAX_CHUNKS = 200_000;
-/** A project config larger than this is not read for import aliases. */
-const MAX_CONFIG_BYTES = 256 * 1024;
 /** Files whose stored references are checked per query in the graph stage. */
 const REFERENCE_CHECK_FILES = 200;
 
@@ -93,6 +97,8 @@ interface PreviousFile {
   id: string;
   blobSha: string;
   parseStatus: ParseStatus;
+  skipReason: string | null;
+  lineCount: number;
 }
 
 /** What the parsing stage keeps of a file's symbols and chunks. */
@@ -128,7 +134,7 @@ interface GraphPlan {
  */
 function needsParsing(
   state: FileState,
-  previous: PreviousFile | undefined,
+  previous: Pick<PreviousFile, 'blobSha' | 'parseStatus'> | undefined,
   rechunkAll: boolean,
 ): boolean {
   if (state.parseStatus === 'skipped') {
@@ -331,7 +337,11 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
     for (const file of snapshot) {
       let skipReason: string | null = file.skipReason;
       let lineCount = 0;
-      if (file.localPath !== null) {
+      if (file.carried !== undefined) {
+        // The same content as in the previous index, which judged it already.
+        skipReason = file.carried.skipReason;
+        lineCount = file.carried.lineCount;
+      } else if (file.localPath !== null) {
         const verdict = inspectContent(await readFile(file.localPath));
         skipReason = verdict.skipReason;
         lineCount = verdict.lineCount;
@@ -1125,16 +1135,64 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
         directory = await mkdtemp(path.join(tempRoot, TEMP_DIRECTORY_PREFIX));
         const progress = createProgressReporter(runId);
 
-        const archive = await source.openArchive(headCommitSha);
-        const snapshot = await extractArchive(
-          Readable.fromWeb(archive),
-          directory,
-          limits,
-          (seen) => {
-            progress.report(seen);
-          },
+        // A change to the chunking rules means every file is cut anew, changed or not.
+        const rechunkAll = repository.chunkerVersion !== CHUNKER_VERSION;
+        const previous = new Map<string, PreviousFile>(
+          (
+            await db.file.findMany({
+              where: { repositoryId: repository.id },
+              select: {
+                id: true,
+                path: true,
+                blobSha: true,
+                parseStatus: true,
+                skipReason: true,
+                lineCount: true,
+              },
+            })
+          ).map((row) => [row.path, row]),
         );
-        await progress.settle();
+
+        let snapshot: SnapshotFile[] | null = null;
+        if (run.type === 'incremental') {
+          const fallBack = async (reason: FallbackReason): Promise<null> => {
+            // The run is recorded as what it does.
+            await updateRun(runId, { type: 'full', baseCommitSha: null });
+            log.info({ reason }, 'incremental run downloads the whole snapshot instead');
+            return null;
+          };
+          snapshot = await (async (): Promise<SnapshotFile[] | null> => {
+            if (repository.indexedCommitSha === null || previous.size === 0) {
+              return fallBack('no_index');
+            }
+            if (rechunkAll) {
+              return fallBack('chunker_version');
+            }
+            await updateRun(runId, { baseCommitSha: repository.indexedCommitSha });
+            const plan = planIncremental(await source.getTree(headCommitSha), previous, limits);
+            if (plan.kind === 'fallback') {
+              return fallBack(plan.reason);
+            }
+            const files = await fetchPlanned(source, plan, directory, (fetched) => {
+              progress.report(fetched);
+            });
+            await progress.settle();
+            if (files === null) {
+              return fallBack('export_attributes');
+            }
+            // Numbers only, like every other line about a run.
+            log.info({ ...plan.changes, fetched: plan.fetches }, 'read the files that changed');
+            return files;
+          })();
+        }
+
+        if (snapshot === null) {
+          const archive = await source.openArchive(headCommitSha);
+          snapshot = await extractArchive(Readable.fromWeb(archive), directory, limits, (seen) => {
+            progress.report(seen);
+          });
+          await progress.settle();
+        }
 
         await updateRun(runId, {
           stage: 'filtering',
@@ -1146,16 +1204,6 @@ export function createIndexOrchestrator(deps: IndexOrchestratorDependencies): In
         });
         await progress.settle();
 
-        // A change to the chunking rules means every file is cut anew, changed or not.
-        const rechunkAll = repository.chunkerVersion !== CHUNKER_VERSION;
-        const previous = new Map<string, PreviousFile>(
-          (
-            await db.file.findMany({
-              where: { repositoryId: repository.id },
-              select: { id: true, path: true, blobSha: true, parseStatus: true },
-            })
-          ).map((row) => [row.path, row]),
-        );
         const configs = await readConfigs(states);
         await updateRun(runId, { stage: 'parsing', filesProcessed: 0 });
         await parseSnapshot(previous, rechunkAll, states, (done) => {

@@ -188,6 +188,8 @@ function interferingSource(
         await beforeDownload();
         return source.openArchive(commitSha);
       },
+      getTree: (commitSha) => source.getTree(commitSha),
+      getBlob: (blobSha) => source.getBlob(blobSha),
     };
   };
 }

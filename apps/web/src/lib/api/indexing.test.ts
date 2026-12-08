@@ -98,6 +98,15 @@ describe('indexing API', () => {
     ]);
   });
 
+  it('asks for an incremental run when told to', async () => {
+    const requests = respondWith(202, { data: { ...QUEUED_RUN, type: 'incremental' } });
+
+    await expect(startIndexRun(ID, 'incremental')).resolves.toMatchObject({
+      type: 'incremental',
+    });
+    expect(requests[0]?.body).toEqual({ mode: 'incremental' });
+  });
+
   it('accepts the run already under way, which the API answers with 200', async () => {
     respondWith(200, { data: { ...QUEUED_RUN, status: 'running', stage: 'fetching' } });
 

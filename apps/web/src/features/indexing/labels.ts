@@ -29,8 +29,19 @@ const TRIGGER_LABELS: Record<IndexRun['trigger'], string> = {
   initial: 'When connected',
   manual: 'Started by you',
   webhook: 'After a push',
-  reconcile: 'Scheduled check',
+  // The hourly check, or a commit that arrived while another run was busy.
+  reconcile: 'Newer commit found',
 };
+
+const TYPE_LABELS: Record<IndexRun['type'], string> = {
+  full: 'Full index',
+  incremental: 'Sync',
+};
+
+/** What a run read: the whole snapshot, or only the files that changed. */
+export function runTypeLabel(type: IndexRun['type']): string {
+  return TYPE_LABELS[type];
+}
 
 /** Why a file was left out, in words. Reasons this version does not know are shown as they are. */
 const SKIP_REASON_LABELS: Record<string, string> = {

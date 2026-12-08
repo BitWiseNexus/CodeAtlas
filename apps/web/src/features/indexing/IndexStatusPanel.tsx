@@ -11,12 +11,15 @@ import {
   progressText,
   RUN_STATUS_CLASSES,
   RUN_STATUS_LABELS,
+  runTypeLabel,
   skipReasonLabel,
 } from './labels';
 import { useStartIndexRun } from './queries';
 
 const BUTTON_CLASS =
   'rounded-md bg-slate-100 px-4 py-2 text-sm font-medium text-slate-900 hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 disabled:cursor-not-allowed disabled:opacity-50';
+const SECONDARY_BUTTON_CLASS =
+  'rounded-md border border-slate-600 px-4 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 disabled:cursor-not-allowed disabled:opacity-50';
 
 interface IndexStatusPanelProps {
   repository: Repository;
@@ -112,6 +115,9 @@ export function IndexStatusPanel({ repository, detail }: IndexStatusPanelProps) 
   const run: IndexRun | null = settled ?? latest;
   const active = run !== null && isActiveRun(run);
   const revoked = repository.status === 'access_revoked';
+  // Only an index can be brought up to date; without one, or to restore access, the
+  // single button does the whole job.
+  const canSync = repository.indexedCommitSha !== null && !revoked;
   const duration = run === null ? null : durationText(run);
 
   return (
@@ -138,6 +144,8 @@ export function IndexStatusPanel({ repository, detail }: IndexStatusPanelProps) 
             <p className="mt-1 text-sm text-slate-400">This repository has not been indexed yet.</p>
           ) : (
             <p className="mt-1 text-sm text-slate-400">
+              {runTypeLabel(run.type)}
+              {' · '}
               {run.headCommitSha !== null ? (
                 <>
                   Commit{' '}
@@ -162,16 +170,34 @@ export function IndexStatusPanel({ repository, detail }: IndexStatusPanelProps) 
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            start.mutate();
-          }}
-          disabled={active || start.isPending}
-          className={BUTTON_CLASS}
-        >
-          {start.isPending ? 'Starting…' : startLabel(repository, run)}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          {canSync ? (
+            <button
+              type="button"
+              onClick={() => {
+                start.mutate('incremental');
+              }}
+              disabled={active || start.isPending}
+              title="Reads only the files that changed on GitHub since the last index"
+              className={BUTTON_CLASS}
+            >
+              {start.isPending && start.variables === 'incremental' ? 'Starting…' : 'Sync now'}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => {
+              start.mutate('full');
+            }}
+            disabled={active || start.isPending}
+            {...(canSync ? { title: 'Downloads and checks the whole repository again' } : {})}
+            className={canSync ? SECONDARY_BUTTON_CLASS : BUTTON_CLASS}
+          >
+            {start.isPending && start.variables === 'full'
+              ? 'Starting…'
+              : startLabel(repository, run)}
+          </button>
+        </div>
       </div>
 
       {revoked ? (

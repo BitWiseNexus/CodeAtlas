@@ -1,4 +1,4 @@
-import { isActiveRun, type IndexRun, type Repository } from '@codeatlas/shared';
+import { isActiveRun, type IndexRun, type IndexRunType, type Repository } from '@codeatlas/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiClientError } from '../../lib/api/client';
 import {
@@ -88,12 +88,12 @@ export function useIndexRun(
   });
 }
 
-/** Starts (or joins) an index run and puts it on screen at once. */
+/** Starts (or joins) an index run of the given kind and puts it on screen at once. */
 export function useStartIndexRun(repositoryId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: () => startIndexRun(repositoryId),
+    mutationFn: (mode: IndexRunType) => startIndexRun(repositoryId, mode),
     onSuccess: (run) => {
       queryClient.setQueryData<Repository>(repositoryQueryKey(repositoryId), (current) =>
         current === undefined ? current : { ...current, latestRun: run },

@@ -21,6 +21,7 @@ import {
 import { signIn } from '../../../test/signIn.js';
 import { tokenCipherFromEnv } from '../../lib/crypto.js';
 import { AppError } from '../../lib/errors.js';
+import { gitBlobSha } from '../indexing/hash.js';
 import {
   createGithubModule,
   SourceNotAccessibleError,
@@ -134,6 +135,62 @@ describe('getBranchHead', () => {
         : response,
     );
     await unavailable(source.getBranchHead('main'));
+  });
+});
+
+describe('getTree and getBlob', () => {
+  it('list a commit’s files with their hashes, and read one file by its hash', async () => {
+    const sha = github.push(
+      privateRepo,
+      await archiveOf({ 'README.md': '# Hi\n', 'src/a.ts': 'export const a = 1;\n' }),
+    );
+    const source = await open(viaInstallation);
+
+    const tree = await source.getTree(sha);
+
+    expect(tree.truncated).toBe(false);
+    expect(tree.entries.map((entry) => [entry.path, entry.type, entry.size])).toEqual([
+      ['README.md', 'blob', 5],
+      ['src', 'tree', null],
+      ['src/a.ts', 'blob', 20],
+    ]);
+    const file = tree.entries.find((entry) => entry.path === 'src/a.ts');
+    expect(file?.sha).toBe(gitBlobSha(Buffer.from('export const a = 1;\n')));
+    expect(Buffer.from(await source.getBlob(file?.sha ?? '')).toString('utf8')).toBe(
+      'export const a = 1;\n',
+    );
+    expect(github.calls).toMatchObject({ commit: 1, tree: 1, blob: 1, tarball: 0 });
+  });
+
+  it('report a truncated list as GitHub says it', async () => {
+    const sha = github.push(privateRepo, await archiveOf({ 'a.ts': 'a\n' }));
+    github.truncateTrees(true);
+    const source = await open(viaInstallation);
+    expect((await source.getTree(sha)).truncated).toBe(true);
+  });
+
+  it('throw SourceNotAccessibleError when the repository cannot be read', async () => {
+    const sha = github.push(privateRepo, await archiveOf({ 'a.ts': 'a\n' }));
+    const source = await open({ ...viaInstallation, name: 'not-covered' });
+    await expect(source.getTree(sha)).rejects.toBeInstanceOf(SourceNotAccessibleError);
+    await expect(source.getBlob('a'.repeat(40))).rejects.toBeInstanceOf(SourceNotAccessibleError);
+  });
+
+  it('report a rate limit and unexpected answers as GitHub being unavailable', async () => {
+    const sha = github.push(privateRepo, await archiveOf({ 'a.ts': 'a\n' }));
+    const odd = await openWith(viaInstallation, (response, url) =>
+      url.pathname.includes('/git/trees/')
+        ? Response.json({ truncated: false, tree: [{ path: 'a.ts', type: 'symlink' }] })
+        : url.pathname.includes('/git/blobs/')
+          ? Response.json({ content: 'YQo=', encoding: 'utf-8' })
+          : response,
+    );
+    await unavailable(odd.getTree(sha));
+    await unavailable(odd.getBlob(gitBlobSha(Buffer.from('a\n'))));
+
+    const source = await open(viaInstallation);
+    github.failWith('rate-limit');
+    await unavailable(source.getTree(sha));
   });
 });
 

@@ -24,6 +24,26 @@ export interface RepositorySourceTarget {
   name: string;
 }
 
+/** One entry of a commit's tree, as GitHub lists it. */
+export interface TreeEntry {
+  /** Path inside the repository, with `/` separators. */
+  path: string;
+  /** Git's file mode: `100644`, `100755` (files), `120000` (symbolic link), `040000`, `160000`. */
+  mode: string;
+  /** `blob` for a file or link, `tree` for a directory, `commit` for a submodule. */
+  type: 'blob' | 'tree' | 'commit';
+  /** The object's SHA: for a blob, the git blob hash of its content. */
+  sha: string;
+  /** Bytes of a blob; absent for the other types. */
+  size: number | null;
+}
+
+/** A commit's whole tree. `truncated` means GitHub left entries out (over its limits). */
+export interface RepositoryTree {
+  truncated: boolean;
+  entries: TreeEntry[];
+}
+
 /** Read access to one repository's content. Holds a client, never a token. */
 export interface RepositorySource {
   /** The commit a branch points at, or `null` if the branch does not exist. */
@@ -33,6 +53,10 @@ export interface RepositorySource {
    * consume or cancel the stream.
    */
   openArchive(commitSha: string): Promise<ReadableStream<Uint8Array>>;
+  /** Every entry of the commit's tree, listed recursively, without content. */
+  getTree(commitSha: string): Promise<RepositoryTree>;
+  /** The content of one file, by its blob SHA. */
+  getBlob(blobSha: string): Promise<Uint8Array>;
 }
 
 export interface RepositorySourceDependencies {
@@ -47,8 +71,30 @@ const requestErrorSchema = z.object({
   response: z.object({ headers: z.record(z.string(), z.unknown()) }).optional(),
 });
 
+const objectShaSchema = z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/);
+
 const branchSchema = z.object({
-  commit: z.object({ sha: z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/) }),
+  commit: z.object({ sha: objectShaSchema }),
+});
+
+const commitSchema = z.object({ tree: z.object({ sha: objectShaSchema }) });
+
+const treeSchema = z.object({
+  truncated: z.boolean(),
+  tree: z.array(
+    z.object({
+      path: z.string(),
+      mode: z.string(),
+      type: z.enum(['blob', 'tree', 'commit']),
+      sha: objectShaSchema,
+      size: z.number().int().nonnegative().optional(),
+    }),
+  ),
+});
+
+const blobSchema = z.object({
+  content: z.string(),
+  encoding: z.literal('base64'),
 });
 
 /** Hosts GitHub serves repository archives from. */
@@ -182,6 +228,65 @@ export function createRepositorySourceFactory(deps: RepositorySourceDependencies
           );
         }
         return download.body;
+      },
+
+      async getTree(commitSha) {
+        // The tree endpoint is documented for tree SHAs and ref names; the commit names its tree.
+        let commit: unknown;
+        try {
+          ({ data: commit } = await octokit.rest.git.getCommit({
+            owner,
+            repo,
+            commit_sha: commitSha,
+          }));
+        } catch (error) {
+          throw failure('commit', error);
+        }
+        const parsedCommit = commitSchema.safeParse(commit);
+        if (!parsedCommit.success) {
+          throw githubUnavailable(new Error('Unexpected response from GitHub for a commit'));
+        }
+
+        let data: unknown;
+        try {
+          ({ data } = await octokit.rest.git.getTree({
+            owner,
+            repo,
+            tree_sha: parsedCommit.data.tree.sha,
+            recursive: '1',
+          }));
+        } catch (error) {
+          throw failure('tree', error);
+        }
+        const parsed = treeSchema.safeParse(data);
+        if (!parsed.success) {
+          throw githubUnavailable(new Error('Unexpected response from GitHub for a tree'));
+        }
+        return {
+          truncated: parsed.data.truncated,
+          entries: parsed.data.tree.map((entry) => ({
+            path: entry.path,
+            mode: entry.mode,
+            type: entry.type,
+            sha: entry.sha,
+            size: entry.size ?? null,
+          })),
+        };
+      },
+
+      async getBlob(blobSha) {
+        let data: unknown;
+        try {
+          ({ data } = await octokit.rest.git.getBlob({ owner, repo, file_sha: blobSha }));
+        } catch (error) {
+          throw failure('blob', error);
+        }
+        const parsed = blobSchema.safeParse(data);
+        if (!parsed.success) {
+          throw githubUnavailable(new Error('Unexpected response from GitHub for a blob'));
+        }
+        // Base64 as GitHub sends it, wrapped at 60 characters.
+        return new Uint8Array(Buffer.from(parsed.data.content, 'base64'));
       },
     };
   };

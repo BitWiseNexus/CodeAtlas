@@ -55,12 +55,12 @@ export function createIndexingRouter(deps: IndexingRouterDependencies): Router {
     // either restores it or answers with the same 403 the guard would have given.
     requireRepositoryAccess({ allowRevoked: true }),
     startLimiter,
-    validate({ body: startRunBodySchema }, async (_input, _req, res) => {
+    validate({ body: startRunBodySchema }, async ({ body }, _req, res) => {
       const repository = await indexing.verifyAccess(loadedRepository(res));
-      const { run, started } = await indexing.startRun(repository, 'manual');
-      const body: IndexRunResponse = { data: run };
+      const { run, started } = await indexing.startRun(repository, 'manual', { mode: body.mode });
+      const response: IndexRunResponse = { data: run };
       // 202: the work happens in the background. 200: a run was already under way.
-      res.status(started ? 202 : 200).json(body);
+      res.status(started ? 202 : 200).json(response);
     }),
   );
 

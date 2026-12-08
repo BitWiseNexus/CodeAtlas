@@ -1,4 +1,76 @@
 import { createHash, generateKeyPairSync, randomBytes, verify } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
+import { extract as tarExtract } from 'tar-stream';
+
+/** One entry of a commit's tree, as GitHub's Git Trees API lists it. */
+interface FakeTreeEntry {
+  path: string;
+  mode: string;
+  type: 'blob' | 'tree';
+  sha: string;
+  size?: number;
+}
+
+/** A commit's tree, worked out from the snapshot the fake serves for it. */
+interface FakeTree {
+  entries: FakeTreeEntry[];
+  blobs: Map<string, Buffer>;
+}
+
+function blobSha(content: Buffer): string {
+  return createHash('sha1')
+    .update(`blob ${String(content.length)}\0`)
+    .update(content)
+    .digest('hex');
+}
+
+/**
+ * Reads a test snapshot (as `buildArchive` makes it) into the tree GitHub would list for
+ * the same commit: files, symbolic links and the directories that hold them.
+ */
+async function treeOf(archive: Buffer): Promise<FakeTree> {
+  const extract = tarExtract();
+  const entries: FakeTreeEntry[] = [];
+  const blobs = new Map<string, Buffer>();
+  const directories = new Set<string>();
+  extract.end(gunzipSync(archive));
+  for await (const entry of extract) {
+    const { name, type, linkname } = entry.header;
+    const chunks: Buffer[] = [];
+    for await (const chunk of entry as AsyncIterable<Buffer>) {
+      chunks.push(chunk);
+    }
+    const path = name.split('/').slice(1).join('/').replace(/\/$/, '');
+    if (path === '' || (type !== 'file' && type !== 'symlink')) {
+      continue;
+    }
+    const content =
+      type === 'symlink' ? Buffer.from(linkname ?? '', 'utf8') : Buffer.concat(chunks);
+    const sha = blobSha(content);
+    blobs.set(sha, content);
+    entries.push({
+      path,
+      mode: type === 'symlink' ? '120000' : '100644',
+      type: 'blob',
+      sha,
+      size: content.length,
+    });
+    const segments = path.split('/');
+    for (let depth = 1; depth < segments.length; depth += 1) {
+      directories.add(segments.slice(0, depth).join('/'));
+    }
+  }
+  for (const directory of directories) {
+    entries.push({
+      path: directory,
+      mode: '040000',
+      type: 'tree',
+      sha: blobSha(Buffer.from(directory)),
+    });
+  }
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { entries, blobs };
+}
 
 export const FAKE_CLIENT_ID = 'Iv23liFakeClientId';
 export const FAKE_CLIENT_SECRET = 'fake-client-secret-0123456789abcdef';
@@ -156,7 +228,35 @@ export function createFakeGithub() {
     installationToken: 0,
     tarball: 0,
     download: 0,
+    commit: 0,
+    tree: 0,
+    blob: 0,
   };
+  /** Trees worked out from snapshots, by commit SHA. */
+  const trees = new Map<string, Promise<FakeTree>>();
+  /** Commit SHA by the SHA of its tree. */
+  const commitByTree = new Map<string, string>();
+  let truncateTrees = false;
+  let corruptBlobs = false;
+
+  function treeShaOf(commitSha: string): string {
+    const sha = createHash('sha1').update(`tree of ${commitSha}`).digest('hex');
+    commitByTree.set(sha, commitSha);
+    return sha;
+  }
+
+  function loadTree(repository: FakeRepository, commitSha: string): Promise<FakeTree> | null {
+    const archive = repository.archives[commitSha];
+    if (archive === undefined) {
+      return null;
+    }
+    let tree = trees.get(commitSha);
+    if (tree === undefined) {
+      tree = treeOf(archive);
+      trees.set(commitSha, tree);
+    }
+    return tree;
+  }
   /** Every token ever issued, so tests can assert none of them leaked. */
   const issuedTokens: string[] = [];
   /** Claims of every app JWT that passed verification. */
@@ -300,7 +400,7 @@ export function createFakeGithub() {
     }
   }
 
-  function handleApi(request: Request, url: URL): Response {
+  async function handleApi(request: Request, url: URL): Promise<Response> {
     const path = url.pathname;
     const token = bearer(request);
     const method = request.method;
@@ -376,13 +476,22 @@ export function createFakeGithub() {
       });
     }
 
-    const repo = /^\/repos\/([^/]+)\/([^/]+)(?:\/(branches|tarball)\/(.+))?$/.exec(path);
+    const repo =
+      /^\/repos\/([^/]+)\/([^/]+)(?:\/(branches|tarball|git\/commits|git\/trees|git\/blobs)\/(.+))?$/.exec(
+        path,
+      );
     if (repo && method === 'GET') {
       const [, owner, name, kind, rest] = repo;
       if (kind === undefined) {
         calls.repository += 1;
       } else if (kind === 'branches') {
         calls.branch += 1;
+      } else if (kind === 'git/commits') {
+        calls.commit += 1;
+      } else if (kind === 'git/trees') {
+        calls.tree += 1;
+      } else if (kind === 'git/blobs') {
+        calls.blob += 1;
       } else {
         calls.tarball += 1;
       }
@@ -414,6 +523,39 @@ export function createFakeGithub() {
         return repository.branches.includes(ref) && sha !== undefined
           ? json(200, { name: ref, commit: { sha }, protected: false })
           : json(404, { message: 'Branch not found' });
+      }
+      if (kind === 'git/commits') {
+        return repository.archives[ref] === undefined
+          ? notFound()
+          : json(200, { sha: ref, tree: { sha: treeShaOf(ref) }, message: 'A commit' });
+      }
+      if (kind === 'git/trees') {
+        const commitSha = commitByTree.get(ref);
+        const tree = commitSha === undefined ? null : loadTree(repository, commitSha);
+        if (tree === null) {
+          return notFound();
+        }
+        if (url.searchParams.get('recursive') === null) {
+          throw new Error('The fake lists trees recursively only');
+        }
+        return json(200, { sha: ref, truncated: truncateTrees, tree: (await tree).entries });
+      }
+      if (kind === 'git/blobs') {
+        for (const commitSha of Object.keys(repository.archives)) {
+          const content = (await loadTree(repository, commitSha))?.blobs.get(ref);
+          if (content !== undefined) {
+            const served = corruptBlobs ? Buffer.concat([content, Buffer.from('!')]) : content;
+            // GitHub wraps its base64 at 60 characters.
+            const encoded = served.toString('base64').replace(/.{60}/g, '$&\n');
+            return json(200, {
+              sha: ref,
+              size: content.length,
+              content: encoded,
+              encoding: 'base64',
+            });
+          }
+        }
+        return notFound();
       }
       // GitHub answers with a redirect to a short-lived download address.
       const downloadToken = randomBytes(16).toString('hex');
@@ -581,6 +723,16 @@ export function createFakeGithub() {
     /** Changes whether a repository is private, as its owner would on GitHub. */
     setVisibility(repository: FakeRepository, visibility: 'public' | 'private'): void {
       repository.private = visibility === 'private';
+    },
+
+    /** Makes the tree endpoint say its answer was cut short, as GitHub does over its limits. */
+    truncateTrees(value: boolean): void {
+      truncateTrees = value;
+    },
+
+    /** Makes the blob endpoint serve content that does not match the blob's hash. */
+    corruptBlobs(value: boolean): void {
+      corruptBlobs = value;
     },
 
     /** Makes snapshot downloads fail until called again with `null`. */

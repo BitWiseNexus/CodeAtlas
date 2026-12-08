@@ -4,6 +4,7 @@ import {
   indexRunsResponseSchema,
   type IndexRun,
   type IndexRunDetail,
+  type IndexRunType,
 } from '@codeatlas/shared';
 import { apiClient, parseResponse } from './client';
 import { repositoryQueryKey } from './repositories';
@@ -51,11 +52,15 @@ export async function fetchIndexRun(
 }
 
 /**
- * Starts indexing the repository. If a run is already under way the API returns that run
- * instead of starting another. Rejects with `REPOSITORY_ACCESS_REVOKED` when GitHub no
- * longer lets the user read the repository.
+ * Starts indexing the repository: all of it (`full`), or only what changed since the last
+ * index (`incremental`). If a run is already under way the API returns that run instead
+ * of starting another. Rejects with `REPOSITORY_ACCESS_REVOKED` when GitHub no longer lets
+ * the user read the repository.
  */
-export async function startIndexRun(repositoryId: string): Promise<IndexRun> {
-  const response = await apiClient.post<unknown>(runsPath(repositoryId), { mode: 'full' });
+export async function startIndexRun(
+  repositoryId: string,
+  mode: IndexRunType = 'full',
+): Promise<IndexRun> {
+  const response = await apiClient.post<unknown>(runsPath(repositoryId), { mode });
   return parseResponse(indexRunResponseSchema, response).data;
 }

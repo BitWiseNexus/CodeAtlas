@@ -37,6 +37,11 @@ export interface SnapshotFile {
   skipReason: SkipReason | null;
   /** Where the content was written; `null` for skipped files, whose content is not kept. */
   localPath: string | null;
+  /**
+   * What the content rules said about this very content in an earlier run, when it was not
+   * fetched again (an incremental run). Absent when the content is to be looked at.
+   */
+  carried?: { skipReason: SkipReason | null; lineCount: number };
 }
 
 export interface ArchiveLimits {
@@ -49,7 +54,7 @@ export interface ArchiveLimits {
 }
 
 /** Listed files of any kind are capped at this multiple of `maxFiles`. */
-const ENTRY_LIMIT_FACTOR = 5;
+export const ENTRY_LIMIT_FACTOR = 5;
 const MAX_PATH_LENGTH = 4096;
 /** Room for tar's own headers and padding on top of the content. */
 const TAR_OVERHEAD_PER_ENTRY = 2048;
@@ -63,10 +68,28 @@ function unsafe(message: string): ArchiveRejectedError {
 }
 
 /**
- * Splits an entry name into the archive's top-level directory and the path below it.
- * Refuses names no git tree can contain, which only a tampered archive would have.
+ * The refusals a snapshot earns by breaking a limit, in the same words whichever way the
+ * snapshot was read (a downloaded archive, or GitHub's list of the commit's files).
  */
-function splitEntryName(name: string): { root: string; path: string } {
+export const limitErrors = {
+  size: (limits: ArchiveLimits) =>
+    tooLarge(
+      `The repository is larger than the limit of ${String(
+        Math.floor(limits.maxArchiveBytes / (1024 * 1024)),
+      )} MB`,
+    ),
+  entries: (limits: ArchiveLimits) =>
+    tooLarge(`The repository has more than ${String(limits.maxFiles * ENTRY_LIMIT_FACTOR)} files`),
+  files: (limits: ArchiveLimits) =>
+    tooLarge(`The repository has more than ${String(limits.maxFiles)} files to index`),
+  duplicate: () => unsafe('The snapshot lists the same path twice'),
+};
+
+/**
+ * Splits a path into its segments, refusing names no git tree can contain, which only a
+ * tampered snapshot would have. A trailing slash (a directory entry) is allowed.
+ */
+export function safeSegments(name: string): string[] {
   if (name.length === 0 || name.length > MAX_PATH_LENGTH || name.includes('\0')) {
     throw unsafe('The snapshot contains an entry with an invalid name');
   }
@@ -81,7 +104,12 @@ function splitEntryName(name: string): { root: string; path: string } {
   if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
     throw unsafe('The snapshot contains a path that leaves the repository');
   }
-  const [root = '', ...rest] = segments;
+  return segments;
+}
+
+/** Splits an entry name into the archive's top-level directory and the path below it. */
+function splitEntryName(name: string): { root: string; path: string } {
+  const [root = '', ...rest] = safeSegments(name);
   return { root, path: rest.join('/') };
 }
 
@@ -108,9 +136,6 @@ export async function extractArchive(
 
   const maxEntries = limits.maxFiles * ENTRY_LIMIT_FACTOR;
   const maxUnpackedBytes = limits.maxArchiveBytes + maxEntries * TAR_OVERHEAD_PER_ENTRY;
-  const sizeLimitMessage = `The repository is larger than the limit of ${String(
-    Math.floor(limits.maxArchiveBytes / (1024 * 1024)),
-  )} MB`;
 
   // The first failure anywhere in the chain ends the extraction with that error.
   let failure: Error | null = null;
@@ -131,7 +156,7 @@ export async function extractArchive(
   gunzip.on('data', (chunk: Buffer) => {
     unpackedBytes += chunk.length;
     if (unpackedBytes > maxUnpackedBytes) {
-      fail(tooLarge(sizeLimitMessage));
+      fail(limitErrors.size(limits));
     }
   });
   source.pipe(gunzip).pipe(extract);
@@ -161,11 +186,11 @@ export async function extractArchive(
         throw unsafe('The snapshot contains a link or device entry');
       }
       if (seen.has(name.path)) {
-        throw unsafe('The snapshot lists the same path twice');
+        throw limitErrors.duplicate();
       }
       seen.add(name.path);
       if (files.length >= maxEntries) {
-        throw tooLarge(`The repository has more than ${String(maxEntries)} files`);
+        throw limitErrors.entries(limits);
       }
 
       if (type === 'symlink') {
@@ -186,7 +211,7 @@ export async function extractArchive(
       const sizeBytes = header.size ?? 0;
       contentBytes += sizeBytes;
       if (contentBytes > limits.maxArchiveBytes) {
-        throw tooLarge(sizeLimitMessage);
+        throw limitErrors.size(limits);
       }
 
       const skipReason = skipReasonForPath(name.path, sizeBytes, limits.maxFileBytes);
@@ -208,7 +233,7 @@ export async function extractArchive(
       } else {
         kept += 1;
         if (kept > limits.maxFiles) {
-          throw tooLarge(`The repository has more than ${String(limits.maxFiles)} files to index`);
+          throw limitErrors.files(limits);
         }
         // At most `maxFileBytes`, checked above, so holding it in memory is bounded.
         const chunks: Buffer[] = [];

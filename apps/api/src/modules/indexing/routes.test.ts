@@ -224,6 +224,18 @@ describe('POST /repositories/:repositoryId/index-runs', () => {
     await failRun(ctx.db, indexRunResponseSchema.parse(bare.body).data.id, 'INTERRUPTED');
     const explicit = await start(agent, repository.id, { mode: 'full' });
     expect(explicit.status).toBe(202);
+    expect(indexRunResponseSchema.parse(explicit.body).data).toMatchObject({ type: 'full' });
+  });
+
+  it('starts an incremental run for "Sync now"', async () => {
+    const repository = await connectAndSettle();
+
+    const response = await start(agent, repository.id, { mode: 'incremental' });
+
+    expect(response.status).toBe(202);
+    const { data } = indexRunResponseSchema.parse(response.body);
+    expect(data).toMatchObject({ type: 'incremental', trigger: 'manual', status: 'queued' });
+    expect(ctx.queue.jobs).toEqual([{ runId: data.id, repositoryId: repository.id }]);
   });
 
   it('returns the run already under way with 200 instead of starting a second one', async () => {
@@ -293,7 +305,7 @@ describe('POST /repositories/:repositoryId/index-runs', () => {
   it('rejects a body it does not understand', async () => {
     const repository = await connectAndSettle();
 
-    for (const body of [{ mode: 'incremental' }, { mode: 'full', force: true }, { branch: 'x' }]) {
+    for (const body of [{ mode: 'partial' }, { mode: 'full', force: true }, { branch: 'x' }]) {
       const response = await start(agent, repository.id, body);
       expect(response.status).toBe(400);
       expect(errorOf(response).code).toBe('VALIDATION_ERROR');

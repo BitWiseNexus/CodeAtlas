@@ -118,9 +118,13 @@ export const indexRunsResponseSchema = z.object({
 });
 export type IndexRunsResponse = z.infer<typeof indexRunsResponseSchema>;
 
-/** Only full runs exist so far; incremental runs arrive with webhooks. */
+/**
+ * `full` downloads the whole snapshot ("Re-index"); `incremental` reads only the files that
+ * changed since the last index ("Sync now"), and downloads the whole snapshot when that is
+ * not possible or not cheaper.
+ */
 export const startIndexRunBodySchema = z.strictObject({
-  mode: z.literal('full').default('full'),
+  mode: indexRunTypeSchema.default('full'),
 });
 export type StartIndexRunBody = z.infer<typeof startIndexRunBodySchema>;
 

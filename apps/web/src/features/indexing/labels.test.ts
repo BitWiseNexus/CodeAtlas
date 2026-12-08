@@ -4,6 +4,7 @@ import {
   durationText,
   formatDateTime,
   progressText,
+  runTypeLabel,
   skipReasonLabel,
   triggerLabel,
 } from './labels';
@@ -81,5 +82,11 @@ describe('labels', () => {
   it('describes why a run started', () => {
     expect(triggerLabel('initial')).toBe('When connected');
     expect(triggerLabel('manual')).toBe('Started by you');
+    expect(triggerLabel('reconcile')).toBe('Newer commit found');
+  });
+
+  it('names what kind of run it was', () => {
+    expect(runTypeLabel('full')).toBe('Full index');
+    expect(runTypeLabel('incremental')).toBe('Sync');
   });
 });

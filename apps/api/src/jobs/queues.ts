@@ -199,6 +199,82 @@ export function createEmbeddingQueue(options: IndexQueueOptions): EmbeddingQueue
   };
 }
 
+export const MAINTENANCE_QUEUE = 'maintenance';
+/** Compares every indexed repository with its branch on GitHub and syncs the ones behind. */
+export const RECONCILE_JOB_NAME = 'reconcile-repositories';
+/** How often the reconciliation runs: one GitHub request per indexed repository each time. */
+export const RECONCILE_INTERVAL_MS = 60 * 60 * 1000;
+
+/** Maintenance jobs carry nothing: they read what to do from the database. */
+const maintenanceJobSchema = z.strictObject({});
+
+export interface MaintenanceOptions {
+  redisUrl: string;
+  logger: Logger;
+  /** Performs the job with this name. Throwing only logs: the next scheduled run tries again. */
+  handle(jobName: typeof RECONCILE_JOB_NAME): Promise<void>;
+}
+
+export interface Maintenance {
+  /** Registers the schedule; doing it again (every worker start) changes nothing. */
+  schedule(): Promise<void>;
+  close(): Promise<void>;
+}
+
+/**
+ * The queue of jobs no request starts. A job scheduler in Redis adds a reconciliation every
+ * hour, however many workers register it; one job is worked on at a time.
+ */
+export function createMaintenance(options: MaintenanceOptions): Maintenance {
+  const { redisUrl, logger } = options;
+  const connection = queueConnection(redisUrl);
+  const queue = new Queue(MAINTENANCE_QUEUE, {
+    connection,
+    defaultJobOptions: { removeOnComplete: true, removeOnFail: { count: 50 } },
+  });
+  queue.on('error', (error) => {
+    logger.warn({ reason: error.message }, 'maintenance queue connection error');
+  });
+
+  const worker = new Worker(
+    MAINTENANCE_QUEUE,
+    async (job: Job) => {
+      if (job.name !== RECONCILE_JOB_NAME || !maintenanceJobSchema.safeParse(job.data).success) {
+        logger.error({ jobId: job.id }, 'discarding an unknown maintenance job');
+        return;
+      }
+      await options.handle(job.name);
+    },
+    { connection, concurrency: 1 },
+  );
+  worker.on('error', (error) => {
+    logger.warn({ reason: error.message }, 'maintenance worker connection error');
+  });
+  worker.on('failed', (job, error) => {
+    logger.warn({ jobId: job?.id, reason: error.message }, 'maintenance job failed');
+  });
+
+  return {
+    async schedule() {
+      // Registering it again would run it at once, and a worker restarted on every save in
+      // development would then ask GitHub about every repository each time.
+      const existing = await queue.getJobScheduler(RECONCILE_JOB_NAME);
+      if (existing?.every === RECONCILE_INTERVAL_MS) {
+        return;
+      }
+      await queue.upsertJobScheduler(
+        RECONCILE_JOB_NAME,
+        { every: RECONCILE_INTERVAL_MS },
+        { name: RECONCILE_JOB_NAME, data: {} },
+      );
+    },
+    async close() {
+      await worker.close();
+      await queue.close();
+    },
+  };
+}
+
 export interface EmbeddingWorkerOptions {
   redisUrl: string;
   logger: Logger;

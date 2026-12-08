@@ -25,7 +25,12 @@ export type { GithubApi, GithubInstallationInfo, GithubRepositoryInfo } from './
 export type { SealedCredentials } from './credentials.js';
 export type { InstallationRecord } from './installations.js';
 export { SourceNotAccessibleError } from './source.js';
-export type { RepositorySource, RepositorySourceTarget } from './source.js';
+export type {
+  RepositorySource,
+  RepositorySourceTarget,
+  RepositoryTree,
+  TreeEntry,
+} from './source.js';
 
 /** The parts of a GitHub account CodeAtlas keeps. Email is deliberately not requested. */
 export interface GithubProfile {
