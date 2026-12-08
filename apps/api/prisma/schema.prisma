@@ -122,6 +122,9 @@ model Repository {
   aiProcessingAckAt   DateTime?        @map("ai_processing_ack_at") @db.Timestamptz(3)
   /// Last time GitHub confirmed the user can read the repository.
   accessCheckedAt     DateTime?        @map("access_checked_at") @db.Timestamptz(3)
+  /// When the repository became `access_revoked`; null otherwise. Its index and chats are
+  /// purged seven days after this.
+  accessRevokedAt     DateTime?        @map("access_revoked_at") @db.Timestamptz(3)
   createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -487,6 +490,36 @@ model AiUsage {
   @@index([createdAt])
   @@index([model, createdAt])
   @@map("ai_usage")
+}
+
+enum WebhookStatus {
+  received
+  processed
+  ignored
+  failed
+
+  @@map("webhook_status")
+}
+
+/// One row per webhook delivery from GitHub, for idempotency and audit. The payload is
+/// never stored: only the event, its action, GitHub's IDs and what came of it.
+model WebhookDelivery {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  /// `X-GitHub-Delivery`; the same on a redelivery.
+  deliveryId     String        @unique @map("delivery_id")
+  event          String
+  action         String?
+  installationId BigInt?       @map("installation_id")
+  githubRepoId   BigInt?       @map("github_repo_id")
+  status         WebhookStatus
+  /// A fixed text of CodeAtlas's own; never anything from the payload or an exception.
+  errorMessage   String?       @map("error_message")
+  receivedAt     DateTime      @default(now()) @map("received_at") @db.Timestamptz(3)
+  processedAt    DateTime?     @map("processed_at") @db.Timestamptz(3)
+
+  @@index([githubRepoId, receivedAt])
+  @@index([receivedAt])
+  @@map("webhook_deliveries")
 }
 
 enum ChatRole {

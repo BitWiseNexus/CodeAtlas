@@ -160,6 +160,24 @@ describe('parseEnv', () => {
     expect(message).not.toContain('too-short-key');
   });
 
+  it('works without a webhook secret, and treats an empty one as none', () => {
+    expect(parseEnv(validEnv).GITHUB_WEBHOOK_SECRET).toBeUndefined();
+    expect(
+      parseEnv({ ...validEnv, GITHUB_WEBHOOK_SECRET: '' }).GITHUB_WEBHOOK_SECRET,
+    ).toBeUndefined();
+    const secret = 'a-long-enough-webhook-secret';
+    expect(parseEnv({ ...validEnv, GITHUB_WEBHOOK_SECRET: secret }).GITHUB_WEBHOOK_SECRET).toBe(
+      secret,
+    );
+  });
+
+  it('rejects a webhook secret too short to be safe, without echoing it', () => {
+    const message = issuesOf({ ...validEnv, GITHUB_WEBHOOK_SECRET: 'short-secret' });
+
+    expect(message).toMatch(/GITHUB_WEBHOOK_SECRET: must be at least 16 characters/);
+    expect(message).not.toContain('short-secret');
+  });
+
   it('reads the models and the limits of each AI role', () => {
     const env = parseEnv({
       ...validEnv,

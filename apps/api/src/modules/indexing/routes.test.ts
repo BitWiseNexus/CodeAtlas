@@ -377,8 +377,14 @@ describe('access is checked again when a run is started by hand', () => {
     expect(await ctx.db.indexRun.count()).toBe(1);
     const row = await ctx.db.repository.findUniqueOrThrow({ where: { id: repository.id } });
     expect(row.status).toBe('access_revoked');
+    // The purge's grace period runs from here.
+    expect(row.accessRevokedAt).not.toBeNull();
     const events = await ctx.db.activityEvent.findMany({ where: { repositoryId: repository.id } });
-    expect(events.map((event) => event.type)).toContain('repository.access_revoked');
+    expect(
+      events
+        .filter((event) => event.type === 'repository.access_revoked')
+        .map((event) => event.data),
+    ).toEqual([{ reason: 'access_check' }]);
 
     // From here on its runs cannot be read either, until access is back.
     const list = await hubot.agent.get(runsPath(repository.id));
@@ -419,6 +425,7 @@ describe('access is checked again when a run is started by hand', () => {
     const row = await ctx.db.repository.findUniqueOrThrow({ where: { id: repository.id } });
     // Never indexed, so it goes back to waiting for its first index.
     expect(row.status).toBe('pending');
+    expect(row.accessRevokedAt).toBeNull();
     expect(row.accessCheckedAt?.getTime()).toBeGreaterThanOrEqual(before - 1000);
   });
 

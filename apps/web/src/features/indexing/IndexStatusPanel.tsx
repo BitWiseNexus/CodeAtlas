@@ -9,6 +9,7 @@ import {
   durationText,
   formatDateTime,
   progressText,
+  revokedDataText,
   RUN_STATUS_CLASSES,
   RUN_STATUS_LABELS,
   runTypeLabel,
@@ -200,10 +201,27 @@ export function IndexStatusPanel({ repository, detail }: IndexStatusPanelProps) 
         </div>
       </div>
 
+      {canSync ? (
+        <p className="mt-2 text-xs text-slate-500">
+          {repository.lastPushAt !== null ? (
+            <>
+              Last push to {repository.trackedBranch} received{' '}
+              <time dateTime={repository.lastPushAt}>{formatDateTime(repository.lastPushAt)}</time>.
+              Each push starts a sync; CodeAtlas also checks GitHub every hour.
+            </>
+          ) : (
+            <>
+              No push to {repository.trackedBranch} received from GitHub yet. CodeAtlas checks
+              GitHub every hour for new commits.
+            </>
+          )}
+        </p>
+      ) : null}
+
       {revoked ? (
         <p className="mt-4 rounded-md border border-amber-800 bg-amber-950/40 px-3 py-2 text-sm text-amber-100">
           GitHub no longer lets CodeAtlas read this repository. Restore access on GitHub, then check
-          again.
+          again. {revokedDataText(repository)}
         </p>
       ) : null}
 

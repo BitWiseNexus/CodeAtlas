@@ -7,11 +7,11 @@ import type {
 } from '@codeatlas/shared';
 import { Prisma, type Repository as RepositoryRecord } from '../../generated/prisma/client.js';
 import type { IndexQueue } from '../../jobs/queues.js';
-import { recordActivity } from '../../lib/activity.js';
 import type { Db } from '../../lib/db.js';
 import { repositoryAccessRevoked, serviceUnavailable } from '../../lib/errors.js';
 import type { Logger } from '../../lib/logger.js';
 import type { GithubModule } from '../github/index.js';
+import { revokeAccess } from '../repositories/access.js';
 import { failRun, toRunResponse } from './runs.js';
 
 /** Finished runs kept per repository; older ones are deleted when a new run starts. */
@@ -43,13 +43,13 @@ export interface IndexingService {
    * Starts an index run for the repository and hands it to the worker. If a run is
    * already queued or running, that run is returned instead and `started` is false.
    *
-   * A run started without a request (`initial`, `reconcile`) never fails the caller: if
+   * A run started without a request (`initial`, `webhook`, `reconcile`) never fails the caller: if
    * the queue cannot be reached the run is recorded as failed and returned. A `manual`
    * start throws `SERVICE_UNAVAILABLE` in that case.
    */
   startRun(
     repository: RepositoryRecord,
-    trigger: Exclude<IndexRunTrigger, 'webhook'>,
+    trigger: IndexRunTrigger,
     options?: StartRunOptions,
   ): Promise<{ run: IndexRun; started: boolean }>;
   /**
@@ -204,20 +204,7 @@ export function createIndexingService(deps: IndexingServiceDependencies): Indexi
         (!info.isPrivate || repository.installationId !== null);
 
       if (!stillReadable) {
-        if (repository.status !== 'access_revoked') {
-          await db.$transaction(async (tx) => {
-            await tx.repository.update({
-              where: { id: repository.id },
-              data: { status: 'access_revoked' },
-            });
-            await recordActivity(tx, {
-              repositoryId: repository.id,
-              userId: repository.userId,
-              type: 'repository.access_revoked',
-            });
-          });
-          logger.info({ repositoryId: repository.id }, 'repository access revoked');
-        }
+        await revokeAccess(db, logger, [repository.id], 'access_check');
         throw repositoryAccessRevoked();
       }
 
@@ -235,7 +222,10 @@ export function createIndexingService(deps: IndexingServiceDependencies): Indexi
           accessCheckedAt: new Date(),
           isPrivate: info.isPrivate,
           ...(repository.status === 'access_revoked'
-            ? { status: repository.indexedCommitSha === null ? 'pending' : 'ready' }
+            ? {
+                status: repository.indexedCommitSha === null ? 'pending' : 'ready',
+                accessRevokedAt: null,
+              }
             : {}),
         },
       });

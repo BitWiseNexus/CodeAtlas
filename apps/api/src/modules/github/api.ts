@@ -113,6 +113,15 @@ function toRepositoryInfo(raw: z.infer<typeof repositorySchema>): GithubReposito
   };
 }
 
+/**
+ * Reads a repository object as GitHub sends it, in a REST answer or in a webhook payload,
+ * keeping only what CodeAtlas stores. `null` when it does not have the expected shape.
+ */
+export function parseRepositoryInfo(raw: unknown): GithubRepositoryInfo | null {
+  const parsed = repositorySchema.safeParse(raw);
+  return parsed.success ? toRepositoryInfo(parsed.data) : null;
+}
+
 export interface RepositoryPage {
   /** Repositories the user can reach through the installation, across all pages. */
   totalCount: number;

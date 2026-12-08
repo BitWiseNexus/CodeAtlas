@@ -61,6 +61,15 @@ const envSchema = z.object({
   TOKEN_ENCRYPTION_KEY: z
     .string()
     .refine(isBase64Key, 'must be 32 random bytes encoded as base64 (see .env.example)'),
+  /**
+   * The secret set on the GitHub App's webhook. Optional: without it the webhook route
+   * refuses every delivery, and new commits are picked up by Sync now and the hourly check.
+   */
+  GITHUB_WEBHOOK_SECRET: z
+    .string()
+    .min(16, 'must be at least 16 characters (see .env.example)')
+    .max(256)
+    .optional(),
   /** Files larger than this are listed but not indexed. */
   INDEX_MAX_FILE_BYTES: z.coerce
     .number()

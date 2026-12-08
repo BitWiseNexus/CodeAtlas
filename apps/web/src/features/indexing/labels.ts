@@ -1,4 +1,10 @@
-import type { IndexRun, IndexStage, RunStatus } from '@codeatlas/shared';
+import {
+  REVOKED_REPOSITORY_GRACE_DAYS,
+  type IndexRun,
+  type IndexStage,
+  type Repository,
+  type RunStatus,
+} from '@codeatlas/shared';
 
 export const RUN_STATUS_LABELS: Record<RunStatus, string> = {
   queued: 'Queued',
@@ -109,4 +115,28 @@ const dateTimeFormat = new Intl.DateTimeFormat(undefined, {
 
 export function formatDateTime(iso: string): string {
   return dateTimeFormat.format(new Date(iso));
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * From when a repository whose access was lost at `accessRevokedAt` may have its index and
+ * chats deleted (the daily purge does it at its next pass after that).
+ */
+export function purgeAfter(accessRevokedAt: string): string {
+  return new Date(
+    new Date(accessRevokedAt).getTime() + REVOKED_REPOSITORY_GRACE_DAYS * DAY_MS,
+  ).toISOString();
+}
+
+/** What the owner is told about the data of a repository whose access was lost. */
+export function revokedDataText(repository: Repository, now: number = Date.now()): string | null {
+  if (repository.accessRevokedAt === null) {
+    return null;
+  }
+  const after = purgeAfter(repository.accessRevokedAt);
+  if (new Date(after).getTime() <= now && repository.indexedCommitSha === null) {
+    return 'Its index and chats have been deleted; checking access again indexes it anew.';
+  }
+  return `Its index and chats will be deleted after ${formatDateTime(after)} unless access is restored.`;
 }

@@ -18,7 +18,11 @@ export type { RepositoryRecord };
 /** Same wording whether the repository is missing or merely not visible to this user. */
 const NOT_ACCESSIBLE = 'Repository not found, or you do not have access to it';
 
-function toResponse(record: RepositoryRecord, latestRun: IndexRun | null): Repository {
+function toResponse(
+  record: RepositoryRecord,
+  latestRun: IndexRun | null,
+  lastPushAt: Date | null,
+): Repository {
   return {
     id: record.id,
     fullName: record.fullName,
@@ -36,6 +40,9 @@ function toResponse(record: RepositoryRecord, latestRun: IndexRun | null): Repos
     aiProcessingAcknowledged: record.aiProcessingAckAt !== null,
     htmlUrl: record.htmlUrl,
     createdAt: record.createdAt.toISOString(),
+    lastPushAt: lastPushAt?.toISOString() ?? null,
+    accessRevokedAt:
+      record.status === 'access_revoked' ? (record.accessRevokedAt?.toISOString() ?? null) : null,
     latestRun,
   };
 }
@@ -141,9 +148,39 @@ export function createRepositoriesService(
     }
   }
 
+  /** When each repository last had a push reported by GitHub, from its own activity feed. */
+  async function lastPushes(repositoryIds: readonly string[]): Promise<Map<string, Date>> {
+    if (repositoryIds.length === 0) {
+      return new Map();
+    }
+    const rows = await db.activityEvent.groupBy({
+      by: ['repositoryId'],
+      where: { repositoryId: { in: [...repositoryIds] }, type: 'push.received' },
+      _max: { createdAt: true },
+    });
+    const pushes = new Map<string, Date>();
+    for (const row of rows) {
+      if (row._max.createdAt !== null) {
+        pushes.set(row.repositoryId, row._max.createdAt);
+      }
+    }
+    return pushes;
+  }
+
+  async function responses(records: readonly RepositoryRecord[]): Promise<Repository[]> {
+    const ids = records.map((record) => record.id);
+    const [runs, pushes] = await Promise.all([indexing.latestRuns(ids), lastPushes(ids)]);
+    return records.map((record) =>
+      toResponse(record, runs.get(record.id) ?? null, pushes.get(record.id) ?? null),
+    );
+  }
+
   async function withLatestRun(record: RepositoryRecord): Promise<Repository> {
-    const runs = await indexing.latestRuns([record.id]);
-    return toResponse(record, runs.get(record.id) ?? null);
+    const [runs, pushes] = await Promise.all([
+      indexing.latestRuns([record.id]),
+      lastPushes([record.id]),
+    ]);
+    return toResponse(record, runs.get(record.id) ?? null, pushes.get(record.id) ?? null);
   }
 
   return {
@@ -155,8 +192,7 @@ export function createRepositoriesService(
         // IDs are UUIDv7, so this is newest first with a stable order.
         orderBy: { id: 'desc' },
       });
-      const runs = await indexing.latestRuns(records.map((record) => record.id));
-      return records.map((record) => toResponse(record, runs.get(record.id) ?? null));
+      return responses(records);
     },
 
     async connect(userId, body) {
@@ -221,7 +257,7 @@ export function createRepositoriesService(
       // Indexing starts right away. If the queue cannot be reached the repository is
       // connected all the same, and the run shows as failed with a way to retry.
       const { run } = await indexing.startRun(record, 'initial');
-      return toResponse(record, run);
+      return toResponse(record, run, null);
     },
 
     findOwned(userId, repositoryId) {

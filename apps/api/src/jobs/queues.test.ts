@@ -13,6 +13,8 @@ import {
   INDEXING_QUEUE,
   indexJobSchema,
   MAINTENANCE_QUEUE,
+  PURGE_INTERVAL_MS,
+  PURGE_JOB_NAME,
   queueConnection,
   RECONCILE_INTERVAL_MS,
   RECONCILE_JOB_NAME,
@@ -387,7 +389,7 @@ describe('the embedding queue and its worker', () => {
 });
 
 describe('the maintenance queue', () => {
-  it('runs the reconciliation at once when scheduled, and registers the schedule only once', async () => {
+  it('runs the reconciliation and the purge at once when scheduled, and registers each schedule only once', async () => {
     const handled: string[] = [];
     const maintenance = createMaintenance({
       redisUrl,
@@ -400,14 +402,19 @@ describe('the maintenance queue', () => {
     const raw = new Queue(MAINTENANCE_QUEUE, { connection: queueConnection(redisUrl) });
     try {
       await maintenance.schedule();
-      await eventually(() => handled.length === 1);
-      // A restarted worker schedules again: no second job, the same schedule.
+      await eventually(() => handled.length === 2);
+      // A restarted worker schedules again: no further jobs, the same schedules.
       await maintenance.schedule();
       await new Promise((resolve) => setTimeout(resolve, 300));
 
-      expect(handled).toEqual([RECONCILE_JOB_NAME]);
+      expect([...handled].sort()).toEqual([PURGE_JOB_NAME, RECONCILE_JOB_NAME]);
       const schedulers = await raw.getJobSchedulers();
-      expect(schedulers.map((scheduler) => [scheduler.key, scheduler.every])).toEqual([
+      expect(
+        schedulers
+          .map((scheduler) => [scheduler.key, scheduler.every])
+          .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+      ).toEqual([
+        [PURGE_JOB_NAME, PURGE_INTERVAL_MS],
         [RECONCILE_JOB_NAME, RECONCILE_INTERVAL_MS],
       ]);
     } finally {
@@ -430,11 +437,13 @@ describe('the maintenance queue', () => {
     try {
       await raw.add('purge-everything', {});
       await raw.add(RECONCILE_JOB_NAME, { repositoryId: JOB.repositoryId });
+      await raw.add(PURGE_JOB_NAME, { repositoryId: JOB.repositoryId });
       await raw.add(RECONCILE_JOB_NAME, {});
+      await raw.add(PURGE_JOB_NAME, {});
 
-      await eventually(() => handled.length === 1);
+      await eventually(() => handled.length === 2);
       await eventually(async () => (await raw.getJobCounts('wait', 'active')).wait === 0);
-      expect(handled).toEqual([RECONCILE_JOB_NAME]);
+      expect(handled).toEqual([RECONCILE_JOB_NAME, PURGE_JOB_NAME]);
     } finally {
       await maintenance.close();
       await raw.close();

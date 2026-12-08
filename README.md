@@ -2,7 +2,7 @@
 
 AI-powered GitHub repository intelligence. CodeAtlas connects to a GitHub repository, indexes its code into symbols, dependency relationships and embeddings, and answers questions about it with references to the actual files and lines.
 
-> **Status: early development.** You can sign in with GitHub, connect repositories (ones the GitHub App is installed on, or public ones by address) and have them indexed: a background worker downloads a snapshot of the tracked branch, decides which files are worth indexing, parses TypeScript, JavaScript and Python into symbols, splits every indexed file into chunks, and works out which file imports which and which symbol uses which. A file explorer shows the result, and a search page finds code by its words and names and, with a Gemini API key, by its meaning. With a key, a chat page answers questions about a repository, streamed, with citations that open the files and lines the answer rests on. Embedding, search by meaning and answering questions have been run against the real Gemini API on a small repository; how the app behaves when the quota runs out has only been exercised in tests so far. The other AI features are not implemented yet.
+> **Status: early development.** You can sign in with GitHub, connect repositories (ones the GitHub App is installed on, or public ones by address) and have them indexed: a background worker downloads a snapshot of the tracked branch, decides which files are worth indexing, parses TypeScript, JavaScript and Python into symbols, splits every indexed file into chunks, and works out which file imports which and which symbol uses which. A file explorer shows the result, and a search page finds code by its words and names and, with a Gemini API key, by its meaning. With a key, a chat page answers questions about a repository, streamed, with citations that open the files and lines the answer rests on. Repositories stay up to date by syncing only what changed: on demand, hourly, and, with the GitHub App's webhook turned on, on every push (the webhook has been tested with signed test deliveries, not yet with real ones from GitHub). Embedding, search by meaning and answering questions have been run against the real Gemini API on a small repository; how the app behaves when the quota runs out has only been exercised in tests so far. The other AI features are not implemented yet.
 
 ## Stack
 
@@ -47,7 +47,7 @@ docker-compose.yml   PostgreSQL (pgvector) and Redis for local development
 
    On Windows PowerShell: `Copy-Item .env.example .env`
 
-   Five values have no default and must be filled in before the API will start: `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY` and `TOKEN_ENCRYPTION_KEY`. See [GitHub App setup](#github-app-setup). `GEMINI_API_KEY` is optional; see [Gemini API setup](#gemini-api-setup).
+   Five values have no default and must be filled in before the API will start: `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY` and `TOKEN_ENCRYPTION_KEY`. See [GitHub App setup](#github-app-setup). `GEMINI_API_KEY` is optional; see [Gemini API setup](#gemini-api-setup). So is `GITHUB_WEBHOOK_SECRET`; see [Webhooks](#webhooks).
 
 3. Start PostgreSQL and Redis:
 
@@ -96,7 +96,7 @@ CodeAtlas signs users in and reads repositories through a GitHub App. A GitHub A
    | Request user authorization (OAuth) during installation | Leave unselected                                                                              |
    | Enable Device Flow                                     | Leave unselected                                                                              |
    | Setup URL (optional)                                   | `http://localhost:5173/repos`, so GitHub returns you to CodeAtlas after installing the app    |
-   | Webhook → Active                                       | Unselect (webhooks are not used yet)                                                          |
+   | Webhook → Active                                       | Unselect for now; turn it on later as described under [Webhooks](#webhooks)                   |
    | Repository permissions                                 | **Contents**: Read-only, **Metadata**: Read-only, **Pull requests**: Read-only. Nothing else. |
    | Where can this GitHub App be installed?                | Only on this account                                                                          |
 
@@ -124,6 +124,58 @@ CodeAtlas signs users in and reads repositories through a GitHub App. A GitHub A
 
 The callback URL must match exactly, including the port. It goes through the web app's address because the web dev server proxies `/api` to the API, which keeps the session cookie on a single origin.
 
+## Webhooks
+
+Optional. Without them CodeAtlas notices new commits within the hour, or at once when you press **Sync now**. With the GitHub App's webhook turned on, GitHub tells CodeAtlas about every push, and a sync starts within seconds. The webhook also tells CodeAtlas when the app is uninstalled or suspended, when a repository is taken out of the app's selection, renamed, transferred, or made private or public.
+
+GitHub has to reach the API over the internet, which `localhost` is not. For local development, a [smee.io](https://smee.io) channel relays the deliveries:
+
+> **Warning.** A smee channel is public to anyone who knows its address. What passes through it includes repository and owner names, branch names, the paths of changed files, commit messages, and the names and e-mail addresses of commit authors (never file contents or tokens). Keep the channel address to yourself, use it for local development only, and use a real public URL for anything else.
+
+1. Open https://smee.io and choose **Start a new channel**. Copy the channel address (`https://smee.io/…`).
+2. Generate a secret and put it in `GITHUB_WEBHOOK_SECRET` in `.env`:
+
+   ```sh
+   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+   ```
+
+3. On your GitHub App's settings page, under **Webhook**:
+
+   | Field               | Value                                     |
+   | ------------------- | ----------------------------------------- |
+   | Active              | Selected                                  |
+   | Webhook URL         | The smee channel address                  |
+   | Webhook secret      | The same value as `GITHUB_WEBHOOK_SECRET` |
+   | SSL verification    | Enabled                                   |
+   | Subscribe to events | **Push** and **Repository**               |
+
+   Save. The app's existing read-only permissions are enough for both events; the installation events are sent to every GitHub App without subscribing. If GitHub offers a content type, choose `application/json`.
+
+4. In a second terminal, install the smee client once and start it, forwarding to the API (not to the web app):
+
+   ```sh
+   npm install --global smee-client
+   smee --url https://smee.io/<your-channel> --path /api/v1/webhooks/github --port 3001
+   ```
+
+5. Restart `npm run dev` so the API reads the secret.
+
+Push a commit to the tracked branch of a connected repository: its page shows a new _Sync_ run and "Last push to … received" within seconds. The app's settings page on GitHub (**Advanced**) lists recent deliveries with CodeAtlas's answer to each and can send one again.
+
+What CodeAtlas does with each event:
+
+| Event                                 | What happens                                                                                                                                                                    |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Push to the tracked branch            | A sync of every connected copy of that repository (if a run is under way, right after it). Pushes to other branches, tags and branch deletions are ignored                      |
+| App uninstalled or suspended          | Every repository connected through it is marked as no longer accessible. Unsuspending does not undo that: press **Check access again**, which asks GitHub with your sign-in     |
+| Repository removed from the selection | That repository is marked as no longer accessible                                                                                                                               |
+| Repository renamed or transferred     | Its name and address are updated                                                                                                                                                |
+| Repository made private or public     | Its visibility is updated at once (a private repository needs your agreement to AI processing). One connected by address that becomes private is marked as no longer accessible |
+
+Every delivery is checked against the secret before anything in it is read; anything unsigned or signed with another secret is refused. Each delivery is acted on once, however often GitHub sends it. Payloads are never stored or logged: CodeAtlas keeps the event name, GitHub's IDs and what it did, for 30 days. Without a secret the endpoint refuses every delivery.
+
+Known gap: if you switch an installation from "All repositories" to "Only select repositories", GitHub does not say which repositories were left out, so CodeAtlas notices only when a run of them is started.
+
 ## Gemini API setup
 
 Optional. Without a key CodeAtlas indexes repositories and searches them by words and names, and sends nothing to Google. With a key it also embeds the indexed code, which is what makes search by meaning work, and answers questions about it (see [Asking questions](#asking-questions)).
@@ -144,7 +196,7 @@ Optional. Without a key CodeAtlas indexes repositories and searches them by word
 - **From the GitHub App.** Lists the repositories of the accounts where the app is installed and that you can access on GitHub. This is the only way to connect a private repository. Search looks through up to 2,000 repositories of an account.
 - **Public repository address.** Accepts `https://github.com/owner/name` or `owner/name` for any public repository; the app does not need to be installed on it.
 
-Connecting stores the repository's metadata (name, visibility, default branch, description, main language) and starts its first index run. The stored visibility is brought up to date whenever CodeAtlas asks GitHub about the repository again: before a run you start by hand, and when you open the list of repositories to connect. A repository made private on GitHub is then treated as private, including the agreement below; between those moments CodeAtlas does not notice the change. **Disconnect** removes everything CodeAtlas stored about the repository and changes nothing on GitHub.
+Connecting stores the repository's metadata (name, visibility, default branch, description, main language) and starts its first index run. The stored visibility is brought up to date whenever CodeAtlas asks GitHub about the repository again: before a run you start by hand, and when you open the list of repositories to connect; with [webhooks](#webhooks) on, also as soon as it changes. A repository made private on GitHub is then treated as private, including the agreement below; without webhooks, CodeAtlas does not notice the change between those moments. **Disconnect** removes everything CodeAtlas stored about the repository and changes nothing on GitHub.
 
 The AI features (so far: embedding the code so that it can be searched by meaning, and answering questions about it) work by sending parts of a repository's code to Google's Gemini API. For a private repository CodeAtlas asks for your agreement first; you can connect without agreeing, and the AI features then stay off for that repository until you agree from its card. If you agree after the repository was indexed, press **Re-index** to have it embedded. Withdrawing the agreement stops any further sending and the use of what was embedded; it cannot take back what was already sent.
 
@@ -164,7 +216,9 @@ There are two kinds of run:
 
   The run is then shown as a full index.
 
-**Keeping up with GitHub:** while the worker runs, it asks GitHub once an hour (and once when it starts) where the tracked branch of each indexed repository points, and starts a sync for every repository that is behind. These runs show "Newer commit found" as their reason. If a newer commit is seen while a run is under way, it is synced as soon as that run ends. Pushes are not yet noticed immediately; press **Sync now** to bring a repository up to date at once. The hourly check never changes a repository's access state. It skips a commit whose run already failed until a newer one arrives.
+**Keeping up with GitHub:** while the worker runs, it asks GitHub once an hour (and once when it starts) where the tracked branch of each indexed repository points, and starts a sync for every repository that is behind. These runs show "Newer commit found" as their reason. If a newer commit is seen while a run is under way, it is synced as soon as that run ends. With [webhooks](#webhooks) on, a push starts a sync within seconds (reason "After a push"); without them, press **Sync now** to bring a repository up to date at once. The repository's page says when the last push arrived, or that none has. The hourly check never changes a repository's access state. It skips a commit whose run already failed until a newer one arrives.
+
+**When access is lost** (the app uninstalled or suspended, the repository removed from the app's selection, or GitHub refusing you when you start a run), the repository is marked as no longer accessible and nothing of it can be read in CodeAtlas. Its index and conversations are kept for seven days, in case that was a mistake: restore access on GitHub and press **Check access again**. After seven days they are deleted; the repository stays listed with its run history, and checking access again later indexes it anew. The repository's page and card say from when the data will be deleted. Separately, CodeAtlas deletes its records of webhook deliveries after 30 days, of AI usage after 90 and of repository activity after 180.
 
 What a full index does:
 
@@ -349,35 +403,36 @@ The API suite includes integration tests that need the PostgreSQL and Redis cont
 
 All configuration comes from `.env` in the repository root and is validated when the API or worker starts. A missing or malformed value stops startup with a message naming the variable.
 
-| Variable                                                         | Used by                 | Default                 | Purpose                                                                                                                         |
-| ---------------------------------------------------------------- | ----------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `NODE_ENV`                                                       | API, worker             | `development`           | `development`, `test` or `production`                                                                                           |
-| `PORT`                                                           | API, web proxy          | `3001`                  | Port the API listens on                                                                                                         |
-| `WEB_ORIGIN`                                                     | API                     | none (required)         | Origin of the web app                                                                                                           |
-| `LOG_LEVEL`                                                      | API, worker             | `info`                  | Pino log level                                                                                                                  |
-| `DATABASE_URL`                                                   | API, worker, Prisma CLI | none (required)         | PostgreSQL connection string                                                                                                    |
-| `REDIS_URL`                                                      | API, worker             | none (required)         | Redis connection string                                                                                                         |
-| `GITHUB_APP_CLIENT_ID`                                           | API, worker             | none (required)         | Client ID of your GitHub App                                                                                                    |
-| `GITHUB_APP_CLIENT_SECRET`                                       | API, worker             | none (required)         | Client secret of your GitHub App                                                                                                |
-| `GITHUB_APP_SLUG`                                                | API, worker             | none (required)         | URL name of your GitHub App (`github.com/apps/<slug>`)                                                                          |
-| `GITHUB_APP_PRIVATE_KEY`                                         | API, worker             | none (required)         | The app's private key (`.pem` file), base64-encoded                                                                             |
-| `TOKEN_ENCRYPTION_KEY`                                           | API, worker             | none (required)         | 32 random bytes, base64; encrypts stored GitHub tokens                                                                          |
-| `INDEX_MAX_FILE_BYTES`                                           | Worker                  | `524288`                | Largest file that is indexed (512 KB)                                                                                           |
-| `INDEX_MAX_FILES`                                                | Worker                  | `20000`                 | Most files indexed per repository                                                                                               |
-| `INDEX_MAX_ARCHIVE_BYTES`                                        | Worker                  | `524288000`             | Largest unpacked repository snapshot (500 MB)                                                                                   |
-| `INDEX_MAX_CHUNKS`                                               | Worker                  | `200000`                | Most chunks one repository may produce                                                                                          |
-| `GEMINI_API_KEY`                                                 | API, worker             | none (optional)         | Gemini API key; without it nothing is embedded and search is by words and names                                                 |
-| `GEMINI_EMBEDDING_MODEL`                                         | API, worker             | `gemini-embedding-2`    | Model that embeds chunks and search queries                                                                                     |
-| `GEMINI_MODEL_FAST`                                              | API, worker             | `gemini-3.5-flash-lite` | Model that answers questions and rewrites follow-ups                                                                            |
-| `GEMINI_MODEL_QUALITY`                                           | API, worker             | `gemini-3.8-flash`      | Model for thorough answers (not used yet)                                                                                       |
-| `GEMINI_EMBED_RPM`, `GEMINI_EMBED_TPM`, `GEMINI_EMBED_RPD`       | API, worker             | `100`, `30000`, `1000`  | Embedding quota CodeAtlas keeps to: requests a minute, input tokens a minute, requests a day. Set them from your AI Studio page |
-| `GEMINI_FAST_RPM`, `GEMINI_FAST_TPM`, `GEMINI_FAST_RPD`          | API, worker             | `15`, `250000`, `500`   | The same for the fast model                                                                                                     |
-| `GEMINI_QUALITY_RPM`, `GEMINI_QUALITY_TPM`, `GEMINI_QUALITY_RPD` | API, worker             | `5`, `250000`, `20`     | The same for the quality model (not used yet)                                                                                   |
-| `POSTGRES_USER`                                                  | Docker Compose          | `codeatlas`             | Database user                                                                                                                   |
-| `POSTGRES_PASSWORD`                                              | Docker Compose          | none (required)         | Database password                                                                                                               |
-| `POSTGRES_DB`                                                    | Docker Compose          | `codeatlas`             | Database name                                                                                                                   |
-| `POSTGRES_PORT`                                                  | Docker Compose          | `5433`                  | Host port for PostgreSQL                                                                                                        |
-| `REDIS_PORT`                                                     | Docker Compose          | `6380`                  | Host port for Redis                                                                                                             |
+| Variable                                                         | Used by                 | Default                 | Purpose                                                                                                                           |
+| ---------------------------------------------------------------- | ----------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                                                       | API, worker             | `development`           | `development`, `test` or `production`                                                                                             |
+| `PORT`                                                           | API, web proxy          | `3001`                  | Port the API listens on                                                                                                           |
+| `WEB_ORIGIN`                                                     | API                     | none (required)         | Origin of the web app                                                                                                             |
+| `LOG_LEVEL`                                                      | API, worker             | `info`                  | Pino log level                                                                                                                    |
+| `DATABASE_URL`                                                   | API, worker, Prisma CLI | none (required)         | PostgreSQL connection string                                                                                                      |
+| `REDIS_URL`                                                      | API, worker             | none (required)         | Redis connection string                                                                                                           |
+| `GITHUB_APP_CLIENT_ID`                                           | API, worker             | none (required)         | Client ID of your GitHub App                                                                                                      |
+| `GITHUB_APP_CLIENT_SECRET`                                       | API, worker             | none (required)         | Client secret of your GitHub App                                                                                                  |
+| `GITHUB_APP_SLUG`                                                | API, worker             | none (required)         | URL name of your GitHub App (`github.com/apps/<slug>`)                                                                            |
+| `GITHUB_APP_PRIVATE_KEY`                                         | API, worker             | none (required)         | The app's private key (`.pem` file), base64-encoded                                                                               |
+| `TOKEN_ENCRYPTION_KEY`                                           | API, worker             | none (required)         | 32 random bytes, base64; encrypts stored GitHub tokens                                                                            |
+| `GITHUB_WEBHOOK_SECRET`                                          | API                     | none (optional)         | Secret of the GitHub App's webhook, at least 16 characters; without it webhook deliveries are refused (see [Webhooks](#webhooks)) |
+| `INDEX_MAX_FILE_BYTES`                                           | Worker                  | `524288`                | Largest file that is indexed (512 KB)                                                                                             |
+| `INDEX_MAX_FILES`                                                | Worker                  | `20000`                 | Most files indexed per repository                                                                                                 |
+| `INDEX_MAX_ARCHIVE_BYTES`                                        | Worker                  | `524288000`             | Largest unpacked repository snapshot (500 MB)                                                                                     |
+| `INDEX_MAX_CHUNKS`                                               | Worker                  | `200000`                | Most chunks one repository may produce                                                                                            |
+| `GEMINI_API_KEY`                                                 | API, worker             | none (optional)         | Gemini API key; without it nothing is embedded and search is by words and names                                                   |
+| `GEMINI_EMBEDDING_MODEL`                                         | API, worker             | `gemini-embedding-2`    | Model that embeds chunks and search queries                                                                                       |
+| `GEMINI_MODEL_FAST`                                              | API, worker             | `gemini-3.5-flash-lite` | Model that answers questions and rewrites follow-ups                                                                              |
+| `GEMINI_MODEL_QUALITY`                                           | API, worker             | `gemini-3.8-flash`      | Model for thorough answers (not used yet)                                                                                         |
+| `GEMINI_EMBED_RPM`, `GEMINI_EMBED_TPM`, `GEMINI_EMBED_RPD`       | API, worker             | `100`, `30000`, `1000`  | Embedding quota CodeAtlas keeps to: requests a minute, input tokens a minute, requests a day. Set them from your AI Studio page   |
+| `GEMINI_FAST_RPM`, `GEMINI_FAST_TPM`, `GEMINI_FAST_RPD`          | API, worker             | `15`, `250000`, `500`   | The same for the fast model                                                                                                       |
+| `GEMINI_QUALITY_RPM`, `GEMINI_QUALITY_TPM`, `GEMINI_QUALITY_RPD` | API, worker             | `5`, `250000`, `20`     | The same for the quality model (not used yet)                                                                                     |
+| `POSTGRES_USER`                                                  | Docker Compose          | `codeatlas`             | Database user                                                                                                                     |
+| `POSTGRES_PASSWORD`                                              | Docker Compose          | none (required)         | Database password                                                                                                                 |
+| `POSTGRES_DB`                                                    | Docker Compose          | `codeatlas`             | Database name                                                                                                                     |
+| `POSTGRES_PORT`                                                  | Docker Compose          | `5433`                  | Host port for PostgreSQL                                                                                                          |
+| `REDIS_PORT`                                                     | Docker Compose          | `6380`                  | Host port for Redis                                                                                                               |
 
 Never commit `.env`. The file is git-ignored; `.env.example` holds names and local placeholders only.
 
@@ -387,10 +442,12 @@ If `TOKEN_ENCRYPTION_KEY` is lost or changed, the stored GitHub tokens can no lo
 
 - Every route lives under `/api/v1`.
 - Successful responses are `{ "data": ... }`. Errors are `{ "error": { "code", "message", "details"?, "requestId" } }`, and the same ID is returned in the `X-Request-Id` header and written to the logs.
-- Every endpoint except the health checks and the two sign-in endpoints requires a session; without one the answer is `401 UNAUTHENTICATED`.
-- `POST`, `PUT`, `PATCH` and `DELETE` requests must carry `X-Requested-With: codeatlas` and an `Origin` header equal to `WEB_ORIGIN`; otherwise the answer is `403 CSRF_REJECTED`.
+- Every endpoint except the health checks, the two sign-in endpoints and the webhook receiver requires a session; without one the answer is `401 UNAUTHENTICATED`.
+- `POST`, `PUT`, `PATCH` and `DELETE` requests must carry `X-Requested-With: codeatlas` and an `Origin` header equal to `WEB_ORIGIN`; otherwise the answer is `403 CSRF_REJECTED`. The webhook receiver is the exception.
+- `POST /webhooks/github` receives GitHub's deliveries. It answers `503` without `GITHUB_WEBHOOK_SECRET`, `401` when `X-Hub-Signature-256` is missing or does not match the raw body, `400` when `X-GitHub-Event` or `X-GitHub-Delivery` is missing or the body is not JSON, `202 { "data": { "outcome": "processed" } }` when it acted, and `200` with outcome `ignored` (nothing to do) or `duplicate` (seen before). Bodies up to 25 MB.
+- A repository carries `lastPushAt` (when GitHub last reported a push to its tracked branch, or `null`) and `accessRevokedAt` (when access was found to be lost; set only while its status is `access_revoked`).
 - A route with a repository ID in its path answers `404 NOT_FOUND` when the repository is not yours, and `403 REPOSITORY_ACCESS_REVOKED` when GitHub no longer grants access to it. Connecting a repository twice answers `409 CONFLICT`.
-- `POST /repositories/:id/index-runs` takes an optional `{ "mode": "full" | "incremental" }` (default `full`; `incremental` is **Sync now**) and answers `202` with the run it started, or `200` with the run already under way. A run's `type` says what it did (`incremental` becomes `full` when the sync had to download the snapshot), and its `trigger` is `initial`, `manual` or `reconcile` (the hourly check, or a newer commit seen during a run). A repository can be started by hand ten times an hour.
+- `POST /repositories/:id/index-runs` takes an optional `{ "mode": "full" | "incremental" }` (default `full`; `incremental` is **Sync now**) and answers `202` with the run it started, or `200` with the run already under way. A run's `type` says what it did (`incremental` becomes `full` when the sync had to download the snapshot), and its `trigger` is `initial`, `manual`, `webhook` (a push) or `reconcile` (the hourly check, or a newer commit seen during a run). A repository can be started by hand ten times an hour.
 - `GET /repositories/:id/files?path=` lists one level of the file tree, `GET /repositories/:id/files/:fileId` returns a file's symbols and chunk ranges, and `GET /repositories/:id/files/:fileId/content` its indexed text (`422 UNSUPPORTED` for a file that was left out). `GET /repositories/:id/symbols?q=` looks symbols up by name and `GET /repositories/:id/symbols/:symbolId` returns one with its members and up to 100 each of its callers and callees, with the full counts.
 - `GET /repositories/:id/files/:fileId/dependencies` lists what a file imports (files, packages, imports not found). `GET /repositories/:id/files/:fileId/dependents?depth=` lists the files that import it, directly or through up to `depth` steps (1 to 5, default 1; at most 500 files, with `truncated` set when there are more). `GET /repositories/:id/graph?level=&pathPrefix=&depth=` returns nodes and weighted edges for files (`level=file`) or for directories grouped `depth` levels below `pathPrefix` (`level=directory`, the default), at most 200 nodes and 2,000 edges.
 - `POST /repositories/:id/search` takes `{ "query", "mode"?, "limit"?, "filters"? }` (`mode` is `hybrid`, `semantic` or `lexical`; `limit` 1 to 50, default 10; `filters` may hold `pathPrefix`, `languages` and `kinds`) and answers `{ "data": [...], "meta": { "mode", "semantic", "embeddedChunks", "totalChunks" } }`. `meta.semantic` says whether search by meaning took part (`used`, `partial`) or why not (`not_requested`, `not_configured`, `ack_required`, `no_embeddings`, `quota_exhausted`, `unavailable`). In `semantic` mode those reasons are errors instead: `403 AI_ACK_REQUIRED`, `409 REPOSITORY_NOT_READY`, `429 AI_QUOTA_EXHAUSTED` (with `details.resetsAt`), `502` or `503 AI_UNAVAILABLE`. A repository that was never indexed answers `409 REPOSITORY_NOT_READY` in every mode. Thirty searches a minute per user.

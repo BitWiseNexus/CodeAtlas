@@ -1,6 +1,7 @@
 import type { Repository } from '@codeatlas/shared';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatDateTime } from '../features/indexing/labels';
 import { ApiClientError } from '../lib/api/client';
 import { fetchInstallations } from '../lib/api/github';
 import { disconnectRepository, fetchRepositories, updateRepository } from '../lib/api/repositories';
@@ -42,6 +43,8 @@ const HELLO: Repository = {
   aiProcessingAcknowledged: false,
   htmlUrl: 'https://github.com/octocat/Hello-World',
   createdAt: '2026-12-06T10:00:00.000Z',
+  lastPushAt: null,
+  accessRevokedAt: null,
   latestRun: null,
 };
 
@@ -236,13 +239,22 @@ describe('RepositoriesPage', () => {
   });
 
   it('explains a repository whose access was removed on GitHub and still lets it be disconnected', async () => {
-    fetchRepositoriesMock.mockResolvedValue([{ ...SECRET, status: 'access_revoked' }]);
+    fetchRepositoriesMock.mockResolvedValue([
+      {
+        ...SECRET,
+        status: 'access_revoked',
+        indexedCommitSha: 'a'.repeat(40),
+        accessRevokedAt: '2026-12-08T10:00:00.000Z',
+      },
+    ]);
     renderWithQueryClient(<RepositoriesPage />);
     await screen.findByText('octocat/secret-plans');
 
     const revoked = within(card('octocat/secret-plans'));
     expect(revoked.getByText('Access removed on GitHub')).toBeInTheDocument();
-    expect(revoked.getByText(/GitHub no longer lets CodeAtlas read/)).toBeInTheDocument();
+    expect(revoked.getByText(/GitHub no longer lets CodeAtlas read/)).toHaveTextContent(
+      `Its index and chats will be deleted after ${formatDateTime('2026-12-15T10:00:00.000Z')}`,
+    );
     expect(revoked.queryByText(/AI features are off/)).not.toBeInTheDocument();
     expect(revoked.getByRole('button', { name: 'Disconnect octocat/secret-plans' })).toBeEnabled();
   });

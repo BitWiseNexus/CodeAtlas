@@ -204,6 +204,19 @@ export const MAINTENANCE_QUEUE = 'maintenance';
 export const RECONCILE_JOB_NAME = 'reconcile-repositories';
 /** How often the reconciliation runs: one GitHub request per indexed repository each time. */
 export const RECONCILE_INTERVAL_MS = 60 * 60 * 1000;
+/** Deletes what is past its retention period, including the data of revoked repositories. */
+export const PURGE_JOB_NAME = 'purge-expired';
+export const PURGE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+export type MaintenanceJobName = typeof RECONCILE_JOB_NAME | typeof PURGE_JOB_NAME;
+const MAINTENANCE_SCHEDULES: readonly { name: MaintenanceJobName; every: number }[] = [
+  { name: RECONCILE_JOB_NAME, every: RECONCILE_INTERVAL_MS },
+  { name: PURGE_JOB_NAME, every: PURGE_INTERVAL_MS },
+];
+
+function isMaintenanceJobName(name: string): name is MaintenanceJobName {
+  return MAINTENANCE_SCHEDULES.some((schedule) => schedule.name === name);
+}
 
 /** Maintenance jobs carry nothing: they read what to do from the database. */
 const maintenanceJobSchema = z.strictObject({});
@@ -212,18 +225,19 @@ export interface MaintenanceOptions {
   redisUrl: string;
   logger: Logger;
   /** Performs the job with this name. Throwing only logs: the next scheduled run tries again. */
-  handle(jobName: typeof RECONCILE_JOB_NAME): Promise<void>;
+  handle(jobName: MaintenanceJobName): Promise<void>;
 }
 
 export interface Maintenance {
-  /** Registers the schedule; doing it again (every worker start) changes nothing. */
+  /** Registers the schedules; doing it again (every worker start) changes nothing. */
   schedule(): Promise<void>;
   close(): Promise<void>;
 }
 
 /**
- * The queue of jobs no request starts. A job scheduler in Redis adds a reconciliation every
- * hour, however many workers register it; one job is worked on at a time.
+ * The queue of jobs no request starts. Job schedulers in Redis add a reconciliation every
+ * hour and a purge every day, however many workers register them; one job is worked on at
+ * a time.
  */
 export function createMaintenance(options: MaintenanceOptions): Maintenance {
   const { redisUrl, logger } = options;
@@ -239,11 +253,12 @@ export function createMaintenance(options: MaintenanceOptions): Maintenance {
   const worker = new Worker(
     MAINTENANCE_QUEUE,
     async (job: Job) => {
-      if (job.name !== RECONCILE_JOB_NAME || !maintenanceJobSchema.safeParse(job.data).success) {
+      const name = job.name;
+      if (!isMaintenanceJobName(name) || !maintenanceJobSchema.safeParse(job.data).success) {
         logger.error({ jobId: job.id }, 'discarding an unknown maintenance job');
         return;
       }
-      await options.handle(job.name);
+      await options.handle(name);
     },
     { connection, concurrency: 1 },
   );
@@ -256,17 +271,15 @@ export function createMaintenance(options: MaintenanceOptions): Maintenance {
 
   return {
     async schedule() {
-      // Registering it again would run it at once, and a worker restarted on every save in
-      // development would then ask GitHub about every repository each time.
-      const existing = await queue.getJobScheduler(RECONCILE_JOB_NAME);
-      if (existing?.every === RECONCILE_INTERVAL_MS) {
-        return;
+      for (const { name, every } of MAINTENANCE_SCHEDULES) {
+        // Registering one again would run it at once, and a worker restarted on every save
+        // in development would then ask GitHub about every repository each time.
+        const existing = await queue.getJobScheduler(name);
+        if (existing?.every === every) {
+          continue;
+        }
+        await queue.upsertJobScheduler(name, { every }, { name, data: {} });
       }
-      await queue.upsertJobScheduler(
-        RECONCILE_JOB_NAME,
-        { every: RECONCILE_INTERVAL_MS },
-        { name: RECONCILE_JOB_NAME, data: {} },
-      );
     },
     async close() {
       await worker.close();

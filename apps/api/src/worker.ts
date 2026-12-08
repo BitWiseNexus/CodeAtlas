@@ -8,6 +8,7 @@ import {
   createIndexQueue,
   createIndexWorker,
   createMaintenance,
+  RECONCILE_JOB_NAME,
 } from './jobs/queues.js';
 import { tokenCipherFromEnv } from './lib/crypto.js';
 import { createDb } from './lib/db.js';
@@ -125,14 +126,18 @@ const maintenanceProcessor = createMaintenanceProcessor({ db, logger, github, in
 const maintenance = createMaintenance({
   redisUrl: env.REDIS_URL,
   logger,
-  handle: async () => {
-    await maintenanceProcessor.reconcile();
+  handle: async (jobName) => {
+    if (jobName === RECONCILE_JOB_NAME) {
+      await maintenanceProcessor.reconcile();
+    } else {
+      await maintenanceProcessor.purge();
+    }
   },
 });
 void maintenance.schedule().catch((error: unknown) => {
   logger.warn(
     { reason: error instanceof Error ? error.message : 'unknown' },
-    'could not schedule the reconciliation with GitHub',
+    'could not schedule the maintenance jobs',
   );
 });
 

@@ -39,6 +39,8 @@ export const REPOSITORY: Repository = {
   aiProcessingAcknowledged: false,
   htmlUrl: 'https://github.com/octocat/Hello-World',
   createdAt: '2026-12-06T10:00:00.000Z',
+  lastPushAt: null,
+  accessRevokedAt: null,
   latestRun: null,
 };
 

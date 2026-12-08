@@ -14,6 +14,12 @@ export const repositoryStatusSchema = z.enum([
 
 export type RepositoryStatus = z.infer<typeof repositoryStatusSchema>;
 
+/**
+ * Days a repository's index and chats are kept after access to it is lost, in case the app
+ * was uninstalled by mistake. The repository itself and its run history stay.
+ */
+export const REVOKED_REPOSITORY_GRACE_DAYS = 7;
+
 /** A repository connected by the signed-in user. */
 export const repositorySchema = z.object({
   id: z.uuid(),
@@ -34,6 +40,10 @@ export const repositorySchema = z.object({
   aiProcessingAcknowledged: z.boolean(),
   htmlUrl: z.string().nullable(),
   createdAt: z.iso.datetime(),
+  /** When GitHub last reported a push to the tracked branch; null if none is on record. */
+  lastPushAt: z.iso.datetime().nullable(),
+  /** When access was found to be lost; set only while `status` is `access_revoked`. */
+  accessRevokedAt: z.iso.datetime().nullable(),
   /** The most recent index run, whatever its outcome; null before the first one. */
   latestRun: indexRunSchema.nullable(),
 });

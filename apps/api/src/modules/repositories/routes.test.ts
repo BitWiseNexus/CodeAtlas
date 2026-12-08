@@ -144,6 +144,8 @@ describe('POST /repositories through an installation', () => {
       aiProcessingAcknowledged: false,
       htmlUrl: 'https://github.com/octocat/Hello-World',
       createdAt: expect.any(String) as string,
+      lastPushAt: null,
+      accessRevokedAt: null,
       latestRun: {
         id: expect.any(String) as string,
         type: 'full',

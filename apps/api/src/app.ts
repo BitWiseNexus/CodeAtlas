@@ -34,6 +34,8 @@ import { createRepositoriesService } from './modules/repositories/service.js';
 import { createSearchRouter } from './modules/search/routes.js';
 import { createSearchService } from './modules/search/service.js';
 import { createUsageRouter } from './modules/usage/routes.js';
+import { createWebhookRouter } from './modules/webhooks/routes.js';
+import { createWebhookService } from './modules/webhooks/service.js';
 
 export interface AppDependencies {
   env: Env;
@@ -101,6 +103,7 @@ export function createApp(deps: AppDependencies): Express {
   });
   const auth = createAuthService({ env, db, redis, logger, github });
   const indexing = createIndexingService({ db, logger, queue: deps.indexQueue, github });
+  const webhooks = createWebhookService({ db, logger, indexing });
   const repositories = createRepositoriesService({ db, logger, github, indexing });
   const code = createCodeService({ db });
   const graph = createGraphService({ db });
@@ -135,6 +138,18 @@ export function createApp(deps: AppDependencies): Express {
   // Health probes come before the rate limiter and body parser: they must keep answering
   // when Redis is down and are called frequently by monitoring.
   api.use('/health', createHealthRouter({ db, redis }));
+
+  // GitHub's deliveries carry no session, cookie or CSRF header and come from GitHub's
+  // addresses: they are authenticated by their signature over the raw body, which the
+  // router reads itself before anything else.
+  api.use(
+    '/webhooks',
+    (_req, res, next) => {
+      res.setHeader('Cache-Control', 'no-store');
+      next();
+    },
+    createWebhookRouter({ secret: env.GITHUB_WEBHOOK_SECRET, webhooks }),
+  );
 
   // The session is looked up before rate limiting so signed-in users are counted
   // individually; anonymous requests are counted by address.

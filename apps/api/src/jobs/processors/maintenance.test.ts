@@ -28,6 +28,7 @@ import { signIn } from '../../../test/signIn.js';
 import { createLogger } from '../../lib/logger.js';
 import { failRun } from '../../modules/indexing/runs.js';
 import { createIndexingService } from '../../modules/indexing/service.js';
+import { revokeAccess } from '../../modules/repositories/access.js';
 import { createMaintenanceProcessor } from './maintenance.js';
 
 let ctx: TestContext;
@@ -189,5 +190,163 @@ describe('reconcile', () => {
     expect(log).toContain('repositories reconciled with GitHub');
     expect(log).not.toContain('secret-plans');
     expect(log).not.toContain('octocat');
+  });
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function daysAgo(days: number): Date {
+  return new Date(Date.now() - days * DAY_MS);
+}
+
+/** Revokes the repository's access as of `days` ago. */
+async function revokedDaysAgo(repositoryId: string, days: number): Promise<void> {
+  await revokeAccess(ctx.db, ctx.logger, [repositoryId], 'installation_deleted');
+  await ctx.db.repository.update({
+    where: { id: repositoryId },
+    data: { accessRevokedAt: daysAgo(days) },
+  });
+}
+
+/** A chat session with one question in it. */
+async function chatAbout(repositoryId: string): Promise<void> {
+  const repository = await repositoryOf(repositoryId);
+  await ctx.db.chatSession.create({
+    data: {
+      userId: repository.userId,
+      repositoryId,
+      title: 'What does a do?',
+      messages: { create: { role: 'user', content: 'What does a do?', status: 'complete' } },
+    },
+  });
+}
+
+async function storedFor(repositoryId: string) {
+  const where = { repositoryId };
+  return {
+    files: await ctx.db.file.count({ where }),
+    symbols: await ctx.db.codeSymbol.count({ where }),
+    chunks: await ctx.db.codeChunk.count({ where }),
+    chatSessions: await ctx.db.chatSession.count({ where }),
+    chatMessages: await ctx.db.chatMessage.count({ where: { session: { repositoryId } } }),
+    runs: await ctx.db.indexRun.count({ where }),
+  };
+}
+
+describe('purge', () => {
+  it('deletes the index and chats of a repository revoked more than seven days ago, and keeps the row and its runs', async () => {
+    const { repositoryId } = await indexed();
+    await chatAbout(repositoryId);
+    const before = await storedFor(repositoryId);
+    expect(before.files).toBeGreaterThan(0);
+    expect(before.chunks).toBeGreaterThan(0);
+    await revokedDaysAgo(repositoryId, 8);
+
+    expect(await processor().purge()).toMatchObject({ repositoriesPurged: 1 });
+
+    expect(await storedFor(repositoryId)).toEqual({
+      files: 0,
+      symbols: 0,
+      chunks: 0,
+      chatSessions: 0,
+      chatMessages: 0,
+      runs: before.runs,
+    });
+    expect(await repositoryOf(repositoryId)).toMatchObject({
+      status: 'access_revoked',
+      indexedCommitSha: null,
+      lastIndexedAt: null,
+      embeddingModel: null,
+      fileCount: 0,
+      symbolCount: 0,
+      chunkCount: 0,
+    });
+    const purged = await ctx.db.activityEvent.findMany({
+      where: { repositoryId, type: 'repository.purged' },
+    });
+    expect(purged.map((event) => event.data)).toEqual([{ files: before.files, chatSessions: 1 }]);
+
+    // Nothing is left to delete, so the next purge leaves it alone.
+    expect(await processor().purge()).toMatchObject({ repositoriesPurged: 0 });
+    expect(
+      await ctx.db.activityEvent.count({ where: { repositoryId, type: 'repository.purged' } }),
+    ).toBe(1);
+  });
+
+  it('keeps a repository revoked less than seven days ago, and one whose access is fine', async () => {
+    const { repositoryId } = await indexed();
+    await revokedDaysAgo(repositoryId, 6);
+    const other = github.addRepository({ owner: 'octocat', name: 'other' });
+    github.push(other, await archiveOf({ 'b.ts': 'export const b = 1;\n' }));
+    const ready = await connectRepository(agent, { url: 'https://github.com/octocat/other' });
+    await createTestOrchestrator(ctx, github, { tempRoot }).run(ready.latestRun?.id ?? '', {
+      finalAttempt: true,
+    });
+
+    expect(await processor().purge()).toMatchObject({ repositoriesPurged: 0 });
+    expect((await storedFor(repositoryId)).files).toBeGreaterThan(0);
+    expect((await storedFor(ready.id)).files).toBeGreaterThan(0);
+  });
+
+  it('leaves a revoked repository for the next purge while a run of it is active', async () => {
+    const { repositoryId } = await indexed();
+    await revokedDaysAgo(repositoryId, 8);
+    await ctx.db.indexRun.updateMany({ where: { repositoryId }, data: { status: 'running' } });
+
+    expect(await processor().purge()).toMatchObject({
+      repositoriesPurged: 0,
+      repositoriesDeferred: 1,
+    });
+    expect((await storedFor(repositoryId)).files).toBeGreaterThan(0);
+  });
+
+  it('deletes webhook deliveries after 30 days, AI usage after 90 and activity after 180', async () => {
+    const { repositoryId } = await indexed();
+    await ctx.db.webhookDelivery.createMany({
+      data: [
+        { deliveryId: 'old', event: 'push', status: 'processed', receivedAt: daysAgo(31) },
+        { deliveryId: 'recent', event: 'push', status: 'processed', receivedAt: daysAgo(29) },
+      ],
+    });
+    await ctx.db.aiUsage.createMany({
+      data: [91, 89].map((days) => ({
+        feature: 'embedding',
+        model: 'embedding-model',
+        success: true,
+        createdAt: daysAgo(days),
+      })),
+    });
+    await ctx.db.activityEvent.deleteMany();
+    await ctx.db.activityEvent.createMany({
+      data: [181, 179].map((days) => ({
+        repositoryId,
+        type: 'index.completed',
+        createdAt: daysAgo(days),
+      })),
+    });
+
+    expect(await processor().purge()).toMatchObject({
+      webhookDeliveries: 1,
+      aiUsage: 1,
+      activityEvents: 1,
+    });
+    expect(
+      (await ctx.db.webhookDelivery.findMany()).map((delivery) => delivery.deliveryId),
+    ).toEqual(['recent']);
+    expect(await ctx.db.aiUsage.count()).toBe(1);
+    expect(await ctx.db.activityEvent.count()).toBe(1);
+  });
+
+  it('logs counts only, never which repositories they are', async () => {
+    const { repositoryId } = await indexed();
+    await revokedDaysAgo(repositoryId, 8);
+    logLines.length = 0;
+
+    await processor().purge();
+
+    const log = logLines.join('');
+    expect(log).toContain('expired data purged');
+    expect(log).not.toContain(repositoryId);
+    expect(log).not.toContain('secret-plans');
   });
 });

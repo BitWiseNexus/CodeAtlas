@@ -20,6 +20,9 @@ import {
 /** A fixed, obviously fake AES-256 key for tests (32 bytes of 0x2a). */
 export const TEST_ENCRYPTION_KEY = Buffer.alloc(32, 0x2a).toString('base64');
 
+/** An obviously fake webhook secret; the webhook tests sign their deliveries with it. */
+export const TEST_WEBHOOK_SECRET = 'test-webhook-secret-not-real-0000';
+
 /** Headers the CSRF check requires on state-changing requests from the web app. */
 export const CSRF_HEADERS = {
   'X-Requested-With': 'codeatlas',
@@ -82,6 +85,7 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
     GITHUB_APP_SLUG: FAKE_APP_SLUG,
     GITHUB_APP_PRIVATE_KEY: FAKE_APP_PRIVATE_KEY,
     TOKEN_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY,
+    GITHUB_WEBHOOK_SECRET: TEST_WEBHOOK_SECRET,
     ...overrides,
   });
 }

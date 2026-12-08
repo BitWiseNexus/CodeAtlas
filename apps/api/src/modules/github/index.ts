@@ -22,6 +22,7 @@ import { createOctokit, createUserClientFactory } from './userClient.js';
 export { InstallationNotFoundError } from './appAuth.js';
 export { OAuthRejectedError } from './oauth.js';
 export type { GithubApi, GithubInstallationInfo, GithubRepositoryInfo } from './api.js';
+export { parseRepositoryInfo } from './api.js';
 export type { SealedCredentials } from './credentials.js';
 export type { InstallationRecord } from './installations.js';
 export { SourceNotAccessibleError } from './source.js';

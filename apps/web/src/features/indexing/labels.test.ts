@@ -1,13 +1,48 @@
 import { describe, expect, it } from 'vitest';
-import { COMPLETED_RUN, EMBEDDING_RUN, QUEUED_RUN, RUNNING_RUN } from '../../test/fixtures';
+import {
+  COMPLETED_RUN,
+  EMBEDDING_RUN,
+  QUEUED_RUN,
+  REPOSITORY,
+  RUNNING_RUN,
+} from '../../test/fixtures';
 import {
   durationText,
   formatDateTime,
   progressText,
+  purgeAfter,
+  revokedDataText,
   runTypeLabel,
   skipReasonLabel,
   triggerLabel,
 } from './labels';
+
+describe('revoked repositories', () => {
+  const revokedAt = '2026-12-01T10:00:00.000Z';
+  const revoked = {
+    ...REPOSITORY,
+    status: 'access_revoked' as const,
+    indexedCommitSha: 'a'.repeat(40),
+    accessRevokedAt: revokedAt,
+  };
+
+  it('keeps the data for seven days after access was lost', () => {
+    expect(purgeAfter(revokedAt)).toBe('2026-12-08T10:00:00.000Z');
+  });
+
+  it('says when the data will be deleted, and once it has been', () => {
+    const before = Date.parse('2026-12-05T00:00:00.000Z');
+    const after = Date.parse('2026-12-09T00:00:00.000Z');
+
+    expect(revokedDataText(revoked, before)).toBe(
+      `Its index and chats will be deleted after ${formatDateTime('2026-12-08T10:00:00.000Z')} unless access is restored.`,
+    );
+    expect(revokedDataText({ ...revoked, indexedCommitSha: null }, after)).toBe(
+      'Its index and chats have been deleted; checking access again indexes it anew.',
+    );
+    expect(revokedDataText({ ...revoked, accessRevokedAt: null }, before)).toBeNull();
+  });
+});
 
 describe('progressText', () => {
   it('says a queued run is waiting', () => {

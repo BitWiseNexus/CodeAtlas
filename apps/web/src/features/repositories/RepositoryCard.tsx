@@ -1,6 +1,6 @@
 import { isActiveRun, type Repository, type RepositoryStatus } from '@codeatlas/shared';
 import { Link } from 'react-router';
-import { progressText } from '../indexing/labels';
+import { progressText, revokedDataText } from '../indexing/labels';
 
 const STATUS_LABELS: Record<RepositoryStatus, string> = {
   pending: 'Not indexed yet',
@@ -126,7 +126,7 @@ export function RepositoryCard({ repository, onDisconnect, onAcknowledge }: Repo
       {repository.status === 'access_revoked' ? (
         <p className="mt-3 text-sm text-amber-300">
           GitHub no longer lets CodeAtlas read this repository. You can disconnect it, or restore
-          access on GitHub.
+          access on GitHub. {revokedDataText(repository)}
         </p>
       ) : null}
     </li>

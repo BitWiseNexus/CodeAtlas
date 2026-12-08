@@ -1,6 +1,7 @@
 import type { Repository } from '@codeatlas/shared';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatDateTime } from '../features/indexing/labels';
 import { ApiClientError } from '../lib/api/client';
 import { fetchIndexRun, fetchIndexRuns, startIndexRun } from '../lib/api/indexing';
 import { fetchRepository } from '../lib/api/repositories';
@@ -315,6 +316,43 @@ describe('RepositoryPage', () => {
     expect(screen.queryByRole('heading', { name: 'Recent runs' })).not.toBeInTheDocument();
     expect(fetchRunsMock).not.toHaveBeenCalled();
     expect(fetchRunMock).not.toHaveBeenCalled();
+  });
+
+  it('says when GitHub last reported a push, or that none was received', async () => {
+    fetchRepositoryMock.mockResolvedValue(READY);
+    const first = renderPage();
+    await screen.findByRole('heading', { name: /octocat\/Hello-World/ });
+    expect(
+      panel().getByText(
+        /No push to main received from GitHub yet\. CodeAtlas checks GitHub every hour/,
+      ),
+    ).toBeInTheDocument();
+    first.queryClient.clear();
+    cleanup();
+
+    const pushedAt = '2026-12-08T09:30:00.000Z';
+    fetchRepositoryMock.mockResolvedValue({ ...READY, lastPushAt: pushedAt });
+    renderPage();
+    await screen.findByRole('heading', { name: /octocat\/Hello-World/ });
+    expect(panel().getByText(/Last push to main received/)).toHaveTextContent(
+      formatDateTime(pushedAt),
+    );
+    expect(panel().getByText(formatDateTime(pushedAt))).toHaveAttribute('dateTime', pushedAt);
+  });
+
+  it('tells the owner when the data of a repository whose access was lost will be deleted', async () => {
+    fetchRepositoryMock.mockResolvedValue({
+      ...READY,
+      status: 'access_revoked',
+      accessRevokedAt: '2026-12-08T10:00:00.000Z',
+    });
+    renderPage();
+
+    await screen.findByRole('heading', { name: /octocat\/Hello-World/ });
+    expect(panel().getByText(/GitHub no longer lets CodeAtlas read/)).toHaveTextContent(
+      `Its index and chats will be deleted after ${formatDateTime('2026-12-15T10:00:00.000Z')} unless access is restored.`,
+    );
+    expect(panel().queryByText(/push/)).not.toBeInTheDocument();
   });
 
   it('says so when the repository does not exist or is not the user’s', async () => {

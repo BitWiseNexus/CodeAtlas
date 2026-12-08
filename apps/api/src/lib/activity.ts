@@ -3,7 +3,12 @@ import type { DbClient } from './db.js';
 
 /** What can appear in a repository's activity feed so far. */
 export type ActivityType =
-  'repository.connected' | 'repository.access_revoked' | 'index.completed' | 'index.failed';
+  | 'repository.connected'
+  | 'repository.access_revoked'
+  | 'repository.purged'
+  | 'push.received'
+  | 'index.completed'
+  | 'index.failed';
 
 export interface ActivityInput {
   repositoryId: string;
