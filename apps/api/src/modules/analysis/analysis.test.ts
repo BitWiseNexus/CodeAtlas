@@ -1,16 +1,13 @@
 import {
   architectureDataSchema,
+  defaultArchitectureLabel,
   escapeMermaidLabel,
+  MERMAID_EMPTY_LABEL,
   MERMAID_LABEL_LIMIT,
   toMermaid,
 } from '@codeatlas/shared';
 import { describe, expect, it } from 'vitest';
-import {
-  defaultLabel,
-  drawArchitecture,
-  labelInputHash,
-  type ArchitectureInput,
-} from './architecture.js';
+import { drawArchitecture, labelInputHash, type ArchitectureInput } from './architecture.js';
 import { buildLabellingPrompt, labellingResponseSchema, parseLabels } from './prompts.js';
 
 /** Directory names a repository may really contain: git allows anything but `/` and NUL. */
@@ -92,6 +89,28 @@ describe('escapeMermaidLabel', () => {
 });
 
 describe('toMermaid', () => {
+  it('never writes an empty label, which Mermaid would refuse', () => {
+    const text = toMermaid({
+      nodes: [
+        { id: 'src/ ', label: ' \n ' },
+        { id: 'src/a', label: 'a' },
+      ],
+      edges: [],
+      groups: [{ label: '', nodes: ['src/ '] }],
+    });
+
+    expect(text).toBe(
+      [
+        'flowchart LR',
+        `  subgraph g0["${MERMAID_EMPTY_LABEL}"]`,
+        `    n0["${MERMAID_EMPTY_LABEL}"]`,
+        '  end',
+        '  n1["a"]',
+        '',
+      ].join('\n'),
+    );
+  });
+
   it('names nodes by position, never by path, and draws the edges between them', () => {
     const text = toMermaid({
       nodes: INPUT.nodes.map((node) => ({ id: node.path, label: node.path })),
@@ -308,9 +327,9 @@ describe('drawArchitecture', () => {
   });
 
   it('names a node for the files directly in the prefix after the prefix', () => {
-    expect(defaultLabel('apps/api', 'apps/api')).toBe('(files in apps/api)');
-    expect(defaultLabel('', '')).toBe('(files in the root)');
-    expect(defaultLabel('apps/api/src', 'apps/api')).toBe('src');
+    expect(defaultArchitectureLabel('apps/api', 'apps/api')).toBe('(files in apps/api)');
+    expect(defaultArchitectureLabel('', '')).toBe('(files in the root)');
+    expect(defaultArchitectureLabel('apps/api/src', 'apps/api')).toBe('src');
   });
 });
 

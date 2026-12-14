@@ -373,7 +373,18 @@ How sign-in is protected:
 
 ### Architecture diagrams
 
-CodeAtlas can draw a repository, or one of its directories, as a diagram of its directories and the imports between them. So far this is available through the API only (the endpoints are under [API conventions](#api-conventions)); the page that shows it comes next.
+CodeAtlas can draw a repository, or one of its directories, as a diagram of its directories and the imports between them. **Architecture** on a repository's page opens it (`/repos/<id>/architecture`); the endpoints are listed under [API conventions](#api-conventions).
+
+On the page:
+
+- A directory whose diagram has been stored shows that diagram with the names, groups and description a model gave it, the list of directories with their file and import counts, and the outside packages used most.
+- **Open** next to a directory shows that directory's own diagram. If none is stored yet it is drawn at once from the dependency graph, by path only, without any AI; **Generate labels** then has it stored and named (one request to the fast model). The address carries the directory (`?path=src/auth`), so it can be bookmarked.
+- A diagram drawn before the repository was last indexed says so and offers **Draw again**. A stored diagram without names says why (no key, no agreement for a private repository, quota used up, an unusable answer).
+- **Mermaid text of this diagram** shows the text behind the picture, which can be pasted wherever Mermaid is rendered.
+
+The picture is drawn in the browser by Mermaid, in its strict mode: names from the repository and from the model are shown as text and cannot add markup, links or scripts to the page.
+
+How a diagram is made:
 
 - The diagram is built from the [dependency graph](#dependency-graph) of the last index: one box per directory, grouped a few levels deep so that it shows enough boxes without becoming unreadable (at most 40; the least connected ones are left out), an arrow for each pair of directories where one imports the other, labelled with the number of imports when there is more than one, and up to 15 external packages with how many files use them.
 - With a Gemini API key, one request to the fast model gives each directory a short name and description, groups them, and writes a few sentences about how the parts depend on each other. Its answer must name only directories that are in the diagram; an unusable answer is asked for once more, and if that fails too the diagram is drawn with paths only. The same happens without a key, without the AI acknowledgement of a private repository, or when the day's quota is used up.

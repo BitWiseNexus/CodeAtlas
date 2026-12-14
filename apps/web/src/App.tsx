@@ -32,6 +32,14 @@ const routes: RouteObject[] = [
         children: [
           { path: '/repos/:repositoryId/files', element: <FilesPage /> },
           {
+            // The directory shown is in the query string (`?path=`).
+            path: '/repos/:repositoryId/architecture',
+            // Loaded when first opened; the diagram library itself loads with the first diagram.
+            lazy: async () => ({
+              Component: (await import('./pages/ArchitecturePage')).ArchitecturePage,
+            }),
+          },
+          {
             // One route with or without a chat, so the page stays mounted when a new chat
             // gets its address and an answer being written is not interrupted.
             path: '/repos/:repositoryId/chat/:sessionId?',

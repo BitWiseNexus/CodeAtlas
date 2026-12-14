@@ -1,5 +1,6 @@
 export * from './analysis.js';
 export * from './api.js';
+export * from './architecture.js';
 export * from './auth.js';
 export * from './chat.js';
 export * from './code.js';

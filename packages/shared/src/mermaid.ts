@@ -77,6 +77,14 @@ export function escapeMermaidLabel(text: string): string {
   return short.replace(/[#"&<>`|%]/g, (character) => ENTITIES[character] ?? '');
 }
 
+/** Drawn for a name that has nothing to show, e.g. a directory called " ". */
+export const MERMAID_EMPTY_LABEL = '(no name)';
+
+/** The label between its quotes. Never empty: Mermaid's parser refuses `[""]`. */
+function quoted(label: string): string {
+  return escapeMermaidLabel(label) || MERMAID_EMPTY_LABEL;
+}
+
 /** The diagram as Mermaid flowchart text, left to right. */
 export function toMermaid(graph: MermaidGraph): string {
   const keys = new Map<string, string>();
@@ -89,7 +97,7 @@ export function toMermaid(graph: MermaidGraph): string {
   const lines = ['flowchart LR'];
   const placed = new Set<string>();
   const nodeLine = (node: MermaidNode, indent: string) =>
-    `${indent}${keys.get(node.id) ?? ''}["${escapeMermaidLabel(node.label)}"]`;
+    `${indent}${keys.get(node.id) ?? ''}["${quoted(node.label)}"]`;
   const byId = new Map(graph.nodes.map((node) => [node.id, node]));
 
   (graph.groups ?? []).forEach((group, index) => {
@@ -104,7 +112,7 @@ export function toMermaid(graph: MermaidGraph): string {
     if (members.length === 0) {
       return;
     }
-    lines.push(`  subgraph ${mermaidGroupKey(index)}["${escapeMermaidLabel(group.label)}"]`);
+    lines.push(`  subgraph ${mermaidGroupKey(index)}["${quoted(group.label)}"]`);
     for (const node of members) {
       lines.push(nodeLine(node, '    '));
     }

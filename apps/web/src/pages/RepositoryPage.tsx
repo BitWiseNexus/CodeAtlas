@@ -134,6 +134,12 @@ export function RepositoryPage() {
               Search
             </Link>
             <Link
+              to={`/repos/${repository.data.id}/architecture`}
+              className="rounded-md border border-slate-600 px-4 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+            >
+              Architecture
+            </Link>
+            <Link
               to={`/repos/${repository.data.id}/files`}
               className="rounded-md border border-slate-600 px-4 py-2 text-sm font-medium text-slate-100 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
             >

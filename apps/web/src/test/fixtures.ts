@@ -1,9 +1,13 @@
 import type {
   AiUsage,
+  AnalysisRun,
+  ArchitectureData,
+  Artifact,
   ChatCitation,
   ChatMessage,
   ChatSession,
   ChatSessionDetail,
+  DependencyGraph,
   FileContent,
   FileDependencies,
   FileDependents,
@@ -503,4 +507,191 @@ export const CHAT_ANSWER: ChatMessage = {
 export const CHAT_SESSION_DETAIL: ChatSessionDetail = {
   ...CHAT_SESSION,
   messages: [CHAT_QUESTION, CHAT_ANSWER],
+};
+
+// ── Architecture ────────────────────────────────────────────────────────────
+
+/** The directory graph of a small monorepo, as `GET …/graph?level=directory&depth=2` answers. */
+export const DIRECTORY_GRAPH: DependencyGraph = {
+  level: 'directory',
+  pathPrefix: '',
+  nodes: [
+    {
+      id: 'apps/api',
+      type: 'directory',
+      path: 'apps/api',
+      fileId: null,
+      language: null,
+      fileCount: 40,
+      outgoing: 12,
+      incoming: 0,
+    },
+    {
+      id: 'packages/shared',
+      type: 'directory',
+      path: 'packages/shared',
+      fileId: null,
+      language: null,
+      fileCount: 9,
+      outgoing: 0,
+      incoming: 19,
+    },
+    {
+      id: 'apps/web',
+      type: 'directory',
+      path: 'apps/web',
+      fileId: null,
+      language: null,
+      fileCount: 30,
+      outgoing: 7,
+      incoming: 0,
+    },
+    {
+      id: '',
+      type: 'directory',
+      path: '',
+      fileId: null,
+      language: null,
+      fileCount: 2,
+      outgoing: 0,
+      incoming: 0,
+    },
+  ],
+  edges: [
+    { source: 'apps/web', target: 'packages/shared', weight: 7 },
+    { source: 'apps/api', target: 'packages/shared', weight: 12 },
+  ],
+  truncated: false,
+};
+
+/** The same repository as its labelled, stored diagram describes it. */
+export const ARCHITECTURE_DATA: ArchitectureData = {
+  pathPrefix: '',
+  depth: 2,
+  nodes: [
+    {
+      key: 'n0',
+      path: '',
+      label: 'Workspace config (files in the root)',
+      name: 'Workspace config',
+      description: null,
+      fileCount: 2,
+      incoming: 0,
+      outgoing: 0,
+    },
+    {
+      key: 'n1',
+      path: 'apps/api',
+      label: 'HTTP API (apps/api)',
+      name: 'HTTP API',
+      description: 'Serves the REST endpoints.',
+      fileCount: 40,
+      incoming: 0,
+      outgoing: 12,
+    },
+    {
+      key: 'n2',
+      path: 'apps/web',
+      label: 'Web app (apps/web)',
+      name: 'Web app',
+      description: null,
+      fileCount: 30,
+      incoming: 0,
+      outgoing: 7,
+    },
+    {
+      key: 'n3',
+      path: 'packages/shared',
+      label: 'Shared types (packages/shared)',
+      name: 'Shared types',
+      description: 'Schemas both apps use.',
+      fileCount: 9,
+      incoming: 19,
+      outgoing: 0,
+    },
+  ],
+  edges: [
+    { source: 'apps/api', target: 'packages/shared', weight: 12 },
+    { source: 'apps/web', target: 'packages/shared', weight: 7 },
+  ],
+  groups: [
+    { key: 'g0', name: 'Applications', description: 'What runs.', nodes: ['apps/api', 'apps/web'] },
+    { key: 'g1', name: 'Libraries', description: null, nodes: ['packages/shared'] },
+  ],
+  externalPackages: [
+    { name: 'zod', imports: 31, files: 22 },
+    { name: 'react', imports: 28, files: 1 },
+  ],
+  truncated: false,
+  labelling: 'labelled',
+  narrative: 'Both applications depend on the shared types.\nThe API appears to serve the web app.',
+};
+
+export const ARCHITECTURE_ARTIFACT: Artifact = {
+  id: '0193a5c2-7b1e-7c3a-9f00-0000000000d1',
+  type: 'architecture_diagram',
+  scopeKey: '',
+  title: 'Architecture of octocat/Hello-World',
+  format: 'mermaid',
+  status: 'ready',
+  stale: false,
+  commitSha: '7fd1a60b01f91b314f59955a4e4d4e80d8edf11d',
+  model: 'gemini-3.5-flash-lite',
+  createdAt: '2026-12-08T09:00:00.000Z',
+  updatedAt: '2026-12-08T09:00:07.000Z',
+  content: [
+    'flowchart LR',
+    '  subgraph g0["Applications"]',
+    '    n1["HTTP API (apps/api)"]',
+    '    n2["Web app (apps/web)"]',
+    '  end',
+    '  subgraph g1["Libraries"]',
+    '    n3["Shared types (packages/shared)"]',
+    '  end',
+    '  n0["Workspace config (files in the root)"]',
+    '  n1 -->|12| n3',
+    '  n2 -->|7| n3',
+    '',
+  ].join('\n'),
+  data: ARCHITECTURE_DATA,
+};
+
+export const ARCHITECTURE_RUN_QUEUED: AnalysisRun = {
+  id: '0193a5c2-7b1e-7c3a-9f00-0000000000e1',
+  type: 'architecture',
+  scope: null,
+  status: 'queued',
+  progressDone: 0,
+  progressTotal: 3,
+  commitSha: null,
+  errorCode: null,
+  errorMessage: null,
+  artifactId: null,
+  createdAt: '2026-12-09T10:00:00.000Z',
+  startedAt: null,
+  finishedAt: null,
+};
+
+export const ARCHITECTURE_RUN_RUNNING: AnalysisRun = {
+  ...ARCHITECTURE_RUN_QUEUED,
+  status: 'running',
+  progressDone: 1,
+  commitSha: '7fd1a60b01f91b314f59955a4e4d4e80d8edf11d',
+  startedAt: '2026-12-09T10:00:01.000Z',
+};
+
+export const ARCHITECTURE_RUN_COMPLETED: AnalysisRun = {
+  ...ARCHITECTURE_RUN_RUNNING,
+  status: 'completed',
+  progressDone: 3,
+  artifactId: ARCHITECTURE_ARTIFACT.id,
+  finishedAt: '2026-12-09T10:00:08.000Z',
+};
+
+export const ARCHITECTURE_RUN_FAILED: AnalysisRun = {
+  ...ARCHITECTURE_RUN_RUNNING,
+  status: 'failed',
+  errorCode: 'INTERNAL_ERROR',
+  errorMessage: 'An unexpected error occurred during the analysis.',
+  finishedAt: '2026-12-09T10:00:03.000Z',
 };
