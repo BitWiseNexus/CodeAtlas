@@ -11,10 +11,11 @@ export type AiPriority = 'interactive' | 'background';
 /**
  * What a call is for; recorded with its usage. `chat` is a chat answer and the embedding
  * of a chat question; `chat_condense` rewrites a follow-up into a question of its own;
- * `architecture` names the parts of an architecture diagram.
+ * `architecture` names the parts of an architecture diagram; `impact` explains the result
+ * of an impact analysis.
  */
 export type AiFeature =
-  'embedding' | 'search' | 'check' | 'chat' | 'chat_condense' | 'architecture';
+  'embedding' | 'search' | 'check' | 'chat' | 'chat_condense' | 'architecture' | 'impact';
 
 /** The requests and input tokens a role may use: per minute, and requests per day. */
 export interface RoleLimits {

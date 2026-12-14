@@ -1,11 +1,13 @@
 import {
   analysisRunsQuerySchema,
   artifactsQuerySchema,
+  impactBodySchema,
   startAnalysisBodySchema,
   type AnalysisRunResponse,
   type AnalysisRunsResponse,
   type ArtifactResponse,
   type ArtifactsResponse,
+  type ImpactResponse,
 } from '@codeatlas/shared';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -19,6 +21,7 @@ import {
   type RequireRepositoryAccess,
 } from '../../middleware/repositoryAccess.js';
 import { validate } from '../../middleware/validate.js';
+import type { ImpactService } from './impact.js';
 import type { AnalysisService } from './service.js';
 
 /**
@@ -31,19 +34,27 @@ const START_ANALYSIS_RATE_LIMIT = {
   windowMs: 60 * 60 * 1000,
 } as const;
 
+/**
+ * Impact analyses: thirty a minute for each user (`API_SPECIFICATION.md` §7), as for
+ * search. Each walks the import graph, and one that asks for an explanation calls the AI
+ * service, whose own budget is kept in `src/ai/`.
+ */
+const IMPACT_RATE_LIMIT = { name: 'impact', limit: 30, windowMs: 60_000 } as const;
+
 const runParamsSchema = z.strictObject({ repositoryId: z.uuid(), runId: z.uuid() });
 const artifactParamsSchema = z.strictObject({ repositoryId: z.uuid(), artifactId: z.uuid() });
 
 export interface AnalysisRouterDependencies {
   analysis: AnalysisService;
+  impact: ImpactService;
   requireRepositoryAccess: RequireRepositoryAccess;
   redis: Redis;
   logger: Logger;
 }
 
-/** Routes under `/repositories/:repositoryId/analyses` and `…/artifacts`. */
+/** Routes under `/repositories/:repositoryId/analyses`, `…/artifacts` and `…/impact`. */
 export function createAnalysisRouter(deps: AnalysisRouterDependencies): Router {
-  const { analysis, requireRepositoryAccess, redis, logger } = deps;
+  const { analysis, impact, requireRepositoryAccess, redis, logger } = deps;
   const router = Router();
 
   router.use(requireAuth);
@@ -114,6 +125,27 @@ export function createAnalysisRouter(deps: AnalysisRouterDependencies): Router {
       }
       const body: ArtifactResponse = { data: artifact };
       res.json(body);
+    }),
+  );
+
+  const impactLimiter = rateLimit({
+    redis,
+    logger,
+    ...IMPACT_RATE_LIMIT,
+    key: (_req, res) => `user:${res.locals.session?.userId ?? 'unknown'}`,
+  });
+
+  // A POST because the list of files does not fit a query string; it changes nothing.
+  router.post(
+    '/:repositoryId/impact',
+    requireRepositoryAccess(),
+    impactLimiter,
+    validate({ body: impactBodySchema }, async ({ body }, _req, res) => {
+      const repository = loadedRepository(res);
+      const response: ImpactResponse = {
+        data: await impact.analyse(repository, repository.userId, body),
+      };
+      res.json(response);
     }),
   );
 

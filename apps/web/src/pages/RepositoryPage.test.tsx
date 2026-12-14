@@ -423,6 +423,10 @@ describe('RepositoryPage', () => {
       'href',
       `/repos/${REPOSITORY.id}/architecture`,
     );
+    expect(code.getByRole('link', { name: 'Impact' })).toHaveAttribute(
+      'href',
+      `/repos/${REPOSITORY.id}/impact`,
+    );
   });
 
   it('shows how far the embedding is while the repository can already be used', async () => {

@@ -7,6 +7,7 @@ export * from './code.js';
 export * from './github.js';
 export * from './graph.js';
 export * from './health.js';
+export * from './impact.js';
 export * from './indexing.js';
 export * from './mermaid.js';
 export * from './repositories.js';

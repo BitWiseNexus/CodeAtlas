@@ -34,7 +34,7 @@ export const LABELLING_SYSTEM_INSTRUCTION = [
 ].join('\n');
 
 /** A value from the repository, quoted so it cannot end the line or open a tag. */
-function quote(value: string): string {
+export function quote(value: string): string {
   return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
@@ -105,6 +105,21 @@ export function labellingResponseSchema(nodeCount: number): Record<string, unkno
   };
 }
 
+/** The JSON a model answered with, or `undefined` if its answer is not JSON. */
+export function readJsonAnswer(answer: string): unknown {
+  try {
+    // Some models wrap JSON in a Markdown fence even when asked not to.
+    return JSON.parse(
+      answer
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/, ''),
+    ) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
 const text = (max: number) => z.string().trim().min(1).max(max);
 
 const labelsAnswerSchema = z.object({
@@ -142,16 +157,8 @@ export type LabelsCheck = { ok: true; labels: DiagramLabels } | { ok: false; rea
  * Anything else rejects the whole answer; the reason is CodeAtlas's own wording.
  */
 export function parseLabels(answer: string, nodeCount: number): LabelsCheck {
-  let json: unknown;
-  try {
-    // Some models wrap JSON in a Markdown fence even when asked not to.
-    json = JSON.parse(
-      answer
-        .trim()
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/, ''),
-    );
-  } catch {
+  const json = readJsonAnswer(answer);
+  if (json === undefined) {
     return { ok: false, reason: 'it was not valid JSON' };
   }
   const parsed = labelsAnswerSchema.safeParse(json);

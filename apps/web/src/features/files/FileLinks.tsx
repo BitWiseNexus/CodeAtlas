@@ -1,4 +1,5 @@
 import { DEPENDENTS_LIMIT, type FileDetail, type FileRef } from '@codeatlas/shared';
+import { Link } from 'react-router';
 import { ErrorMessage } from '../../components/ErrorMessage';
 import { useFileDependencies, useFileDependents } from './queries';
 
@@ -177,6 +178,12 @@ export function FileLinks(props: FileLinksProps) {
           Imported by
         </h2>
         <ImportedBy {...props} />
+        <Link
+          to={`/repos/${props.repositoryId}/impact?path=${encodeURIComponent(props.file.path)}`}
+          className="mt-2 inline-block px-1.5 text-xs text-sky-400 underline-offset-4 hover:text-sky-300 hover:underline focus-visible:outline-2 focus-visible:outline-sky-400"
+        >
+          Everything that may be affected by a change to this file
+        </Link>
       </section>
     </div>
   );

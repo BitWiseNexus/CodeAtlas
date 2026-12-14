@@ -269,6 +269,11 @@ describe('FilesPage', () => {
     );
     expect(importers.getByRole('button', { name: 'src/main.ts' })).toBeInTheDocument();
     expect(screen.queryByText(/Only the first/)).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('link', {
+        name: 'Everything that may be affected by a change to this file',
+      }),
+    ).toHaveAttribute('href', `/repos/${REPOSITORY.id}/impact?path=src%2Fservice.ts`);
 
     expect(fetchDependenciesMock.mock.calls[0]?.slice(0, 2)).toEqual([
       REPOSITORY.id,

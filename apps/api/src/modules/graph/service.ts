@@ -6,13 +6,23 @@ import {
   type DependencyKind,
   type ExternalPackageSummary,
   type FileDependencies,
+  type FileDependent,
   type FileDependents,
   type FileRef,
   type GraphNode,
   type GraphQuery,
 } from '@codeatlas/shared';
 import type { Db } from '../../lib/db.js';
-import { findDependents, findExternalPackages, findGraphEdges, findGraphNodes } from './queries.js';
+import {
+  findDependents,
+  findExternalPackages,
+  findGraphEdges,
+  findGraphNodes,
+  findNearerImports,
+  findReach,
+  findSymbolUses,
+  type SymbolUseRow,
+} from './queries.js';
 
 /**
  * Read access to the dependency graph that indexing stored. Every lookup includes the
@@ -37,6 +47,29 @@ export interface GraphService {
     pathPrefix: string,
     limit: number,
   ): Promise<ExternalPackageSummary[]>;
+  /**
+   * Every file that imports one of the given files, directly or through other files, up
+   * to `depth` imports away, with its distance to the nearest of them; the nearest first,
+   * then by path. The given files are not among them.
+   */
+  getReach(
+    repositoryId: string,
+    fileIds: readonly string[],
+    depth: number,
+  ): Promise<FileDependent[]>;
+  /**
+   * The imports that lead from one of the given files to another that is exactly one step
+   * nearer, where `distance` says how near each file is. One entry for each pair of files.
+   */
+  getNearerImports(
+    repositoryId: string,
+    files: readonly { id: string; distance: number }[],
+  ): Promise<ImportBetween[]>;
+  /** For each pair of files, the symbols of the second that the first is known to use. */
+  getSymbolUses(
+    repositoryId: string,
+    pairs: readonly { sourceFileId: string; targetFileId: string }[],
+  ): Promise<SymbolUseRow[]>;
 }
 
 interface ImportGroup {
@@ -44,6 +77,12 @@ interface ImportGroup {
   kinds: DependencyKind[];
   importedNames: string[];
   line: number;
+}
+
+/** What the import statements of one file that lead to another have in common. */
+export interface ImportBetween extends ImportGroup {
+  sourceId: string;
+  targetId: string;
 }
 
 function addOnce<T>(list: T[], value: T): void {
@@ -216,5 +255,33 @@ export function createGraphService(deps: { db: Db }): GraphService {
 
     getExternalPackages: (repositoryId, pathPrefix, limit) =>
       findExternalPackages(db, repositoryId, pathPrefix, limit),
+
+    async getReach(repositoryId, fileIds, depth) {
+      if (fileIds.length === 0) {
+        return [];
+      }
+      const rows = await findReach(db, repositoryId, fileIds, depth);
+      return rows.map(({ distance, ...file }) => ({ file, distance }));
+    },
+
+    async getNearerImports(repositoryId, files) {
+      if (files.length === 0) {
+        return [];
+      }
+      const groups = new Map<string, ImportGroup>();
+      const ends = new Map<string, { sourceId: string; targetId: string }>();
+      for (const row of await findNearerImports(db, repositoryId, files)) {
+        const key = `${row.sourceId} ${row.targetId}`;
+        collect(groups, key, row);
+        ends.set(key, { sourceId: row.sourceId, targetId: row.targetId });
+      }
+      return [...groups].flatMap(([key, group]) => {
+        const pair = ends.get(key);
+        return pair === undefined ? [] : [{ ...pair, ...group }];
+      });
+    },
+
+    getSymbolUses: (repositoryId, pairs) =>
+      pairs.length === 0 ? Promise.resolve([]) : findSymbolUses(db, repositoryId, pairs),
   };
 }

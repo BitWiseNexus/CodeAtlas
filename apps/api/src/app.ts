@@ -15,6 +15,7 @@ import { rateLimit } from './middleware/rateLimit.js';
 import { createRequireRepositoryAccess } from './middleware/repositoryAccess.js';
 import { requestId } from './middleware/requestId.js';
 import { securityMiddleware } from './middleware/security.js';
+import { createImpactService } from './modules/analysis/impact.js';
 import { createAnalysisRouter } from './modules/analysis/routes.js';
 import { createAnalysisService } from './modules/analysis/service.js';
 import { createAuthRouter } from './modules/auth/routes.js';
@@ -127,6 +128,7 @@ export function createApp(deps: AppDependencies): Express {
     queue: deps.analysisQueue,
     verifyAccess: (repository) => indexing.verifyAccess(repository),
   });
+  const impact = createImpactService({ db, logger, ai, graph });
   const discovery = createGithubDiscoveryService({
     github,
     findConnected: (userId, reported) => repositories.findConnected(userId, reported),
@@ -197,7 +199,7 @@ export function createApp(deps: AppDependencies): Express {
   api.use('/repositories', createChatRouter({ chat, requireRepositoryAccess, redis, logger }));
   api.use(
     '/repositories',
-    createAnalysisRouter({ analysis, requireRepositoryAccess, redis, logger }),
+    createAnalysisRouter({ analysis, impact, requireRepositoryAccess, redis, logger }),
   );
 
   app.use('/api/v1', api);

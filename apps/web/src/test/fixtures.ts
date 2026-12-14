@@ -15,6 +15,7 @@ import type {
   FileEntry,
   FileRef,
   FileTree,
+  Impact,
   IndexRun,
   IndexRunDetail,
   Repository,
@@ -694,4 +695,95 @@ export const ARCHITECTURE_RUN_FAILED: AnalysisRun = {
   errorCode: 'INTERNAL_ERROR',
   errorMessage: 'An unexpected error occurred during the analysis.',
   finishedAt: '2026-12-09T10:00:03.000Z',
+};
+
+/** A file in the repository root, three imports from the helper. */
+export const INDEX_FILE: FileRef = {
+  id: '0193a5c2-7b1e-7c3a-9f00-0000000000f6',
+  path: 'index.ts',
+  language: 'TypeScript',
+};
+
+/** What may be affected when `src/helper.ts` changes: the service, the entry point, the root file. */
+export const IMPACT: Impact = {
+  commitSha: '7fd1a60b01f91b314f59955a4e4d4e80d8edf11d',
+  maxDepth: 3,
+  changed: [HELPER_FILE],
+  unknownPaths: [],
+  affected: [
+    {
+      file: SERVICE_FILE,
+      distance: 1,
+      module: 'src',
+      via: {
+        file: HELPER_FILE,
+        specifiers: ['./helper'],
+        kinds: ['import'],
+        importedNames: ['helper'],
+        line: 1,
+      },
+      otherRoutes: 0,
+      uses: [{ name: 'helper', kind: 'call' }],
+      useCount: 1,
+    },
+    {
+      file: MAIN_FILE,
+      distance: 2,
+      module: 'src',
+      via: {
+        file: SERVICE_FILE,
+        specifiers: ['./service'],
+        kinds: ['import'],
+        importedNames: ['Greeter', 'makeGreeter'],
+        line: 2,
+      },
+      otherRoutes: 1,
+      uses: [
+        { name: 'Greeter', kind: 'instantiate' },
+        { name: 'Greeter.greet', kind: 'call' },
+      ],
+      useCount: 4,
+    },
+    {
+      file: INDEX_FILE,
+      distance: 3,
+      module: '',
+      via: {
+        file: MAIN_FILE,
+        specifiers: ['./src/main'],
+        kinds: ['reexport'],
+        importedNames: [],
+        line: 5,
+      },
+      otherRoutes: 0,
+      uses: [],
+      useCount: 0,
+    },
+  ],
+  affectedCount: 3,
+  distances: [
+    { distance: 1, files: 1 },
+    { distance: 2, files: 1 },
+    { distance: 3, files: 1 },
+  ],
+  modules: [
+    { path: 'src', files: 2, nearest: 1 },
+    { path: '', files: 1, nearest: 3 },
+  ],
+  truncated: false,
+  explanation: { status: 'not_requested', summary: null, notes: [], model: null },
+};
+
+/** The same result with a model's account of it. */
+export const IMPACT_EXPLAINED: Impact = {
+  ...IMPACT,
+  explanation: {
+    status: 'generated',
+    summary: 'The service and the entry point may be affected through src/service.ts.',
+    notes: [
+      { fileId: HELPER_FILE.id, note: 'Every listed file reaches the change through it.' },
+      { fileId: MAIN_FILE.id, note: 'It appears to be the entry point.' },
+    ],
+    model: 'gemini-3.5-flash-lite',
+  },
 };

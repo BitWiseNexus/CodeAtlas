@@ -40,6 +40,11 @@ const routes: RouteObject[] = [
             }),
           },
           {
+            // The changed files are in the query string (`?path=`, once per file).
+            path: '/repos/:repositoryId/impact',
+            lazy: async () => ({ Component: (await import('./pages/ImpactPage')).ImpactPage }),
+          },
+          {
             // One route with or without a chat, so the page stays mounted when a new chat
             // gets its address and an answer being written is not interrupted.
             path: '/repos/:repositoryId/chat/:sessionId?',

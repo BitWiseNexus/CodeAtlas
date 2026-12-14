@@ -1,11 +1,12 @@
-import type { GraphLevel } from '@codeatlas/shared';
+import type { DependencyKind, GraphLevel, ReferenceKind } from '@codeatlas/shared';
 import { Prisma } from '../../generated/prisma/client.js';
 import type { Db } from '../../lib/db.js';
 
 /**
- * The graph queries that the ORM cannot express: walking import edges, and grouping them by
- * directory. All SQL over `file_dependencies` that is not a plain lookup lives here, and
- * every value reaches the database as a parameter.
+ * The graph queries that the ORM cannot express: walking import edges, grouping them by
+ * directory, and matching uses of symbols to pairs of files. All SQL over
+ * `file_dependencies` that is not a plain lookup lives here, and every value reaches the
+ * database as a parameter.
  */
 
 export interface DependentRow {
@@ -303,5 +304,116 @@ export function findExternalPackages(
     GROUP BY d.external_package
     ORDER BY files DESC, imports DESC, d.external_package COLLATE "C"
     LIMIT ${limit}::int
+  `;
+}
+
+/**
+ * Every file from which one of the given files can be reached by following imports, at
+ * most `depth` of them, with the length of the shortest way to the nearest of the given
+ * files. The given files themselves are left out. The nearest come first.
+ *
+ * Ends on a cycle of imports for the same reason `findDependents` does.
+ */
+export function findReach(
+  db: Db,
+  repositoryId: string,
+  fileIds: readonly string[],
+  depth: number,
+): Promise<DependentRow[]> {
+  return db.$queryRaw<DependentRow[]>`
+    WITH RECURSIVE reach (file_id, distance) AS (
+      SELECT start.id, 0
+      FROM unnest(${[...fileIds]}::uuid[]) AS start (id)
+      UNION
+      SELECT d.source_file_id, reach.distance + 1
+      FROM file_dependencies d
+      JOIN reach ON d.target_file_id = reach.file_id
+      WHERE d.repository_id = ${repositoryId}::uuid
+        AND reach.distance < ${depth}::int
+    )
+    SELECT f.id, f.path, f.language, MIN(reach.distance)::int AS distance
+    FROM reach
+    JOIN files f ON f.id = reach.file_id
+    WHERE f.repository_id = ${repositoryId}::uuid
+    GROUP BY f.id, f.path, f.language
+    HAVING MIN(reach.distance) > 0
+    ORDER BY distance, f.path COLLATE "C"
+  `;
+}
+
+export interface NearerImportRow {
+  sourceId: string;
+  targetId: string;
+  specifier: string;
+  kind: DependencyKind;
+  importedNames: string[];
+  line: number;
+}
+
+/**
+ * The import statements that lead from one of the given files to another that is exactly
+ * one step nearer, where `distance` says how near each file is. By line within a file.
+ */
+export function findNearerImports(
+  db: Db,
+  repositoryId: string,
+  files: readonly { id: string; distance: number }[],
+): Promise<NearerImportRow[]> {
+  return db.$queryRaw<NearerImportRow[]>`
+    WITH reach AS (
+      SELECT *
+      FROM unnest(
+        ${files.map((file) => file.id)}::uuid[],
+        ${files.map((file) => file.distance)}::int[]
+      ) AS given (file_id, distance)
+    )
+    SELECT d.source_file_id AS "sourceId",
+           d.target_file_id AS "targetId",
+           d.specifier,
+           d.kind::text AS kind,
+           d.imported_names AS "importedNames",
+           d.line
+    FROM file_dependencies d
+    JOIN reach s ON s.file_id = d.source_file_id
+    JOIN reach t ON t.file_id = d.target_file_id
+    WHERE d.repository_id = ${repositoryId}::uuid
+      AND t.distance = s.distance - 1
+    ORDER BY d.source_file_id, d.line, d.id
+  `;
+}
+
+export interface SymbolUseRow {
+  sourceFileId: string;
+  targetFileId: string;
+  /** The used symbol's name with its enclosing symbols. */
+  name: string;
+  kind: ReferenceKind;
+}
+
+/**
+ * For each pair of files, the symbols of the second that the first uses, once per symbol
+ * and kind of use. Only uses that were followed through an import to the symbol count:
+ * a name matched by guessing is not evidence that this file is used.
+ */
+export function findSymbolUses(
+  db: Db,
+  repositoryId: string,
+  pairs: readonly { sourceFileId: string; targetFileId: string }[],
+): Promise<SymbolUseRow[]> {
+  return db.$queryRaw<SymbolUseRow[]>`
+    SELECT pair.source_id AS "sourceFileId",
+           pair.target_id AS "targetFileId",
+           s.qualified_name AS name,
+           r.kind::text AS kind
+    FROM unnest(
+      ${pairs.map((pair) => pair.sourceFileId)}::uuid[],
+      ${pairs.map((pair) => pair.targetFileId)}::uuid[]
+    ) AS pair (source_id, target_id)
+    JOIN symbol_references r ON r.source_file_id = pair.source_id
+    JOIN symbols s ON s.id = r.target_symbol_id AND s.file_id = pair.target_id
+    WHERE r.repository_id = ${repositoryId}::uuid
+      AND r.resolution = 'import_resolved'
+    GROUP BY pair.source_id, pair.target_id, s.qualified_name, r.kind
+    ORDER BY pair.source_id, s.qualified_name COLLATE "C", r.kind
   `;
 }
